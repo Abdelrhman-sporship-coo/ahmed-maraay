@@ -1,11 +1,9 @@
-// Firebase settings for this website.
-// Firebase console → Project settings → Your apps → Web app → "SDK setup and configuration" → Config.
-// These values are meant to be public; the database is protected by firestore.rules.
+// Firebase web settings (public by design; the data is protected by firestore.rules).
 window.FIREBASE_CONFIG = {
-  apiKey: "PASTE_API_KEY",
-  authDomain: "",
-  projectId: "",
-  storageBucket: "",
-  messagingSenderId: "",
-  appId: ""
+  apiKey: "AIzaSyBwniK2hhGWmQ2UaD7GagWFFDAhMoXruK4",
+  authDomain: "ahmed-maraay.firebaseapp.com",
+  projectId: "ahmed-maraay",
+  storageBucket: "ahmed-maraay.firebasestorage.app",
+  messagingSenderId: "581917520808",
+  appId: "1:581917520808:web:9c9f182172797a1a5ce39d"
 };
