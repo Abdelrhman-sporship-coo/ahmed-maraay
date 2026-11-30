@@ -1,0 +1,1273 @@
+(() => {
+const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
+const MODE = document.body.dataset.mode === "dashboard" ? "dashboard" : "site";
+const PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
+const IMG = {}, IMG_WAIT = {};
+/* Images live in Firestore docs images/{id} as data URLs. blob() returns a ready object URL,
+   or a blank pixel while it loads; elements carrying data-img="id" are patched when it arrives. */
+const blob = id => { if (!id) return ""; if (IMG[id]) return IMG[id]; loadImg(id); return PIXEL; };
+function loadImg(id) {
+  if (IMG_WAIT[id] || !S.db) return;
+  IMG_WAIT[id] = S.db.doc("images/" + id).get().then(async snap => {
+    if (!snap.exists) return;
+    const b = await (await fetch(snap.data().data)).blob();
+    IMG[id] = URL.createObjectURL(b);
+    document.querySelectorAll(`[data-img="${CSS.escape(id)}"]`).forEach(el => { if (el.tagName === "A") el.href = IMG[id]; else el.src = IMG[id]; });
+  }).catch(e => { console.warn("image", id, e?.code || e); delete IMG_WAIT[id]; });
+}
+const dimg = e => e && !String(e).startsWith("static:") ? `data-img="${esc(e)}"` : "";
+const store = {
+  get: k => { try { return localStorage.getItem(k); } catch { return null; } },
+  set: (k, v) => { try { localStorage.setItem(k, v); } catch {} },
+  del: k => { try { localStorage.removeItem(k); } catch {} },
+};
+const phone9 = p => String(p || "").replace(/\D/g, "").slice(-9);
+const waNum = p => { let d = String(p || "").replace(/\D/g, ""); if (d.startsWith("00")) d = d.slice(2); if (/^05\d{8}$/.test(d)) d = "966" + d.slice(1); return d; };
+async function sha256(t) { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join(""); }
+const portalToken = (phone, pin) => sha256("am1:" + phone9(phone) + ":" + pin);
+const stable = v => Array.isArray(v) ? "[" + v.map(stable).join(",") + "]"
+  : v && typeof v === "object" ? "{" + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ":" + stable(v[k])).join(",") + "}"
+  : JSON.stringify(v ?? null);
+const randPin = () => String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
+const siteUrl = () => location.origin + location.pathname.replace(/[^/]*$/, "");
+const newId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+const initials = n => String(n || "?").trim().split(/\s+/).slice(0, 2).map(w => w[0] || "").join("").toUpperCase();
+
+const S = { db: null, assets: null, admin: false, portal: null, authReady: false, denied: false, noConfig: false, site: {}, clients: {}, bookings: {}, assessments: {}, workouts: {}, templates: {}, transformations: {}, loaded: false, slow: false };
+
+const DEFAULT_SITE = {
+  name: "Ahmed Maraay",
+  title: "Personal Trainer · Fitness Time",
+  bio: "Certified personal trainer helping men and women build strength, lose fat and move without pain. Every program starts with a full posture and body assessment, and every result is measured.",
+  years: "", clientsCount: "",
+  specialties: "Fat loss, Muscle building, Posture correction, Strength training",
+  phone: "", instagram: "", photoId: ""
+};
+const site = () => ({ ...DEFAULT_SITE, ...S.site });
+
+/* ---------- toast ---------- */
+let toastT;
+function toast(msg) {
+  let t = document.querySelector(".toast");
+  if (!t) { t = document.createElement("div"); t.className = "toast"; t.setAttribute("role", "status"); document.body.appendChild(t); }
+  t.textContent = msg; t.hidden = false;
+  clearTimeout(toastT); toastT = setTimeout(() => { t.hidden = true; }, 2600);
+}
+
+/* ---------- images ---------- */
+async function shrink(file, max = 1400) {
+  if (!file.type.startsWith("image/") || file.type === "image/svg+xml") return file;
+  try {
+    const bmp = await createImageBitmap(file);
+    let m = max, q = 0.85, out = file;
+    for (let i = 0; i < 7; i++) {
+      const k = Math.min(1, m / Math.max(bmp.width, bmp.height));
+      const c = document.createElement("canvas");
+      c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
+      c.getContext("2d").drawImage(bmp, 0, 0, c.width, c.height);
+      out = await new Promise(r => c.toBlob(b => r(b || file), "image/jpeg", q));
+      if (out.size <= 650000) return out;
+      m = Math.round(m * 0.82); q = Math.max(0.6, q - 0.06);
+    }
+    return out;
+  } catch { return file; }
+}
+async function storeFile(b, type) {
+  if (b.size > 700000) throw new Error(type === "application/pdf" ? "That PDF is too big (max 700 KB). Upload a photo of the InBody sheet instead." : "That photo is too big. Try another one.");
+  const data = await new Promise((res, rej) => { const fr = new FileReader(); fr.onload = () => res(fr.result); fr.onerror = () => rej(new Error("Couldn't read the file.")); fr.readAsDataURL(b); });
+  const id = newId("img");
+  await S.db.doc("images/" + id).set({ data, type: type || b.type || "", createdAt: Date.now() });
+  IMG[id] = URL.createObjectURL(b);
+  return { id };
+}
+async function uploadImage(file) {
+  if (!S.assets) throw new Error("Photo uploads are only available to editors of this page.");
+  const b = await shrink(file);
+  const res = await S.assets.upload(b, { type: b.type || "image/jpeg" });
+  return res.id;
+}
+function img(id, alt, cls = "") {
+  if (!id) return "";
+  return `<img class="${cls}" data-img="${esc(id)}" src="${esc(blob(id))}" alt="${esc(alt)}" loading="lazy" onerror="this.style.visibility='hidden'">`;
+}
+
+/* ---------- modal ---------- */
+function openModal({ title, body, submit, onSubmit, onDelete }) {
+  const root = document.getElementById("modal-root");
+  root.innerHTML = `<div class="scrim"><form class="modal" id="mform" novalidate>
+    <h2>${esc(title)}</h2>${body}
+    <p class="err" id="merr"></p>
+    <div class="mfoot">
+      ${onDelete ? `<button type="button" class="btn danger" id="mdel">Delete</button>` : ""}
+      <button type="button" class="btn" id="mcancel">Cancel</button>
+      <button type="submit" class="btn primary" id="msave">${esc(submit || "Save")}</button>
+    </div></form></div>`;
+  const form = root.querySelector("form"), err = root.querySelector("#merr"), save = root.querySelector("#msave");
+  const close = () => { root.innerHTML = ""; };
+  root.querySelector("#mcancel").onclick = close;
+  root.querySelector(".scrim").addEventListener("mousedown", e => { if (e.target.classList.contains("scrim")) close(); });
+  form.addEventListener("keydown", e => { if (e.key === "Escape") close(); });
+  form.onsubmit = async e => {
+    e.preventDefault(); err.textContent = ""; save.disabled = true; save.textContent = "Saving…";
+    try { await onSubmit(new FormData(form), form); close(); }
+    catch (x) { err.textContent = x?.message || "Couldn't save. Check your connection and try again."; save.disabled = false; save.textContent = submit || "Save"; }
+  };
+  if (onDelete) {
+    const del = root.querySelector("#mdel"); let armed = false;
+    del.onclick = async () => {
+      if (!armed) { armed = true; del.textContent = "Tap again to delete"; return; }
+      del.disabled = true;
+      try { await onDelete(); close(); } catch (x) { err.textContent = x?.message || "Couldn't delete."; del.disabled = false; }
+    };
+  }
+  const first = form.querySelector("input:not([type=hidden]),textarea"); first && first.focus();
+}
+const field = (name, label, value = "", type = "text", extra = "") =>
+  `<div class="field"><label for="f-${name}">${esc(label)}</label>${type === "textarea"
+    ? `<textarea id="f-${name}" name="${name}" ${extra}>${esc(value)}</textarea>`
+    : `<input id="f-${name}" name="${name}" type="${type}" value="${esc(value)}" ${extra}>`}</div>`;
+const fileField = (name, label) =>
+  `<div class="field"><label for="f-${name}">${esc(label)}</label><input id="f-${name}" name="${name}" type="file" accept="image/*"></div>`;
+async function maybeUpload(fd, name, current) {
+  const f = fd.get(name);
+  if (f && f.size) return await uploadImage(f);
+  return current || "";
+}
+
+/* ---------- views ---------- */
+function navHtml(view) {
+  const link = ([k, l]) => `<a href="#${k}" ${view === k || (k === "clients" && view.startsWith("client-")) ? 'aria-current="page"' : ""}>${l}</a>`;
+  if (MODE === "site") return [["home", "Home"], ["me", S.portal ? "My program" : "Client login"]].map(link).join("");
+  if (!S.admin) return "";
+  return [["home", "Home"], ["clients", "Clients"], ["bookings", "Packages"], ["templates", "Templates"]].map(link).join("")
+    + `<a href="./" target="_blank" rel="noopener">Public site ↗</a><button class="btn small" data-act="sign-out">Sign out</button>`;
+}
+
+const DEFAULT_PHOTOS = ["static:1", "static:2", "static:3", "static:4"];
+const reelList = () => Array.isArray(S.site.photos) ? S.site.photos.filter(Boolean) : DEFAULT_PHOTOS;
+const photoSrc = e => e.startsWith("static:") ? `img/ahmed-${e.slice(7)}.jpg` : blob(e);
+async function savePhotos(photos) { await S.db.doc("site/home").set({ ...site(), photos }); S.site = { ...S.site, photos }; render(); }
+async function pickFiles() {
+  return new Promise(res => { const p = document.getElementById("filepick"); p.value = ""; p.multiple = true; p.onchange = () => { p.multiple = false; res([...p.files]); }; p.click(); });
+}
+async function downloadSrc(src, filename) {
+  try {
+    const r = await fetch(src); if (!r.ok) throw new Error("fetch");
+    const u = URL.createObjectURL(await r.blob());
+    const a = document.createElement("a"); a.href = u; a.download = filename; document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(u), 10000);
+  } catch { toast("Couldn't download that photo."); }
+}
+async function uploadMany(files, onEach) {
+  let n = 0;
+  for (const f of files) { toast(`Uploading ${++n} of ${files.length}…`); await onEach(await uploadImage(f), n); }
+  toast(files.length === 1 ? "Photo added" : `${files.length} photos added`);
+}
+function photosPanel() {
+  const root = document.getElementById("modal-root"), list = reelList();
+  root.innerHTML = `<div class="scrim"><div class="modal wide" role="dialog" aria-label="Moving photos">
+    <h2>Moving photos</h2><p class="meta" style="color:var(--muted);margin:-6px 0 14px">These scroll across the home page under the top section.</p>
+    <div class="pgrid">${list.length ? list.map((e, i) => `<div class="pslot"><div class="pthumb"><img src="${esc(photoSrc(e))}" ${dimg(e)} alt="Photo ${i + 1}"><span>${i + 1}</span></div>
+      <div class="pslot-acts">
+        <button class="ib" data-act="ph-move" data-i="${i}" data-dir="-1" aria-label="Move left" ${i ? "" : "disabled"}>←</button>
+        <button class="ib" data-act="ph-move" data-i="${i}" data-dir="1" aria-label="Move right" ${i < list.length - 1 ? "" : "disabled"}>→</button>
+        <button class="btn small" data-act="ph-dl" data-i="${i}">Download</button>
+        <button class="btn small danger" data-act="ph-del" data-i="${i}">Delete</button></div></div>`).join("")
+      : `<div class="empty" style="grid-column:1/-1"><b>No photos</b>Upload some to bring the moving strip back.</div>`}</div>
+    <div class="mfoot"><button class="btn" data-act="close-panel">Done</button><button class="btn primary" data-act="ph-up">Upload photos</button></div>
+  </div></div>`;
+}
+
+function homeView() {
+  const s = site();
+  const parts = String(s.name).trim().split(/\s+/);
+  const first = parts.shift() || "", rest = parts.join(" ");
+  const trans = Object.values(S.transformations).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const reelEnt = reelList(), reelSrcs = reelEnt.map(photoSrc);
+  const specs = String(s.specialties || "").split(",").map(x => x.trim()).filter(Boolean);
+  const stats = [
+    s.years && [s.years, "Years coaching"],
+    s.clientsCount && [s.clientsCount, "Clients trained"],
+    trans.length && [trans.length, "Transformations"],
+  ].filter(Boolean);
+  return `
+  <section class="hero"><div class="wrap hero-grid">
+    <div class="hero-copy">
+      <div class="eyebrow">${esc(s.title)}</div>
+      <h1 class="name">${esc(first)}${rest ? `<span>${esc(rest)}</span>` : ""}</h1>
+      <p class="bio">${esc(s.bio)}</p>
+      <div class="cta"><button class="btn primary" data-act="goto" data-sec="contact">Book a session →</button><button class="btn" data-act="goto" data-sec="results">See results</button></div>
+      ${S.admin ? `<div class="row" style="margin-top:18px"><button class="btn small" data-act="edit-site">Edit profile</button><button class="btn small cream" data-act="site-photo">Change photo</button></div>` : ""}
+    </div>
+    <div class="hero-photo"><div class="photo">
+      ${s.photoId ? img(s.photoId, s.name) : `<img src="img/hero.jpg" alt="${esc(s.name)}">`}
+      <span class="tag">Trainer at Fitness Time</span>
+    </div></div>
+  </div></section>
+  ${reelSrcs.length ? `<section class="reel" aria-label="Photos of Ahmed">
+    <div class="reel-track" style="--dur:${Math.max(16, reelSrcs.length * 9)}s">${reelSrcs.concat(reelSrcs).map((src, k) => `<img src="${esc(src)}" ${dimg(reelEnt[k % reelEnt.length])} alt="${k < reelSrcs.length ? "Ahmed Maraay, photo " + (k + 1) : ""}" ${k >= reelSrcs.length ? 'aria-hidden="true"' : ""} width="360" height="450" onerror="this.hidden=true">`).join("")}</div>
+  </section>` : ""}
+  ${S.admin ? `<div class="wrap reel-admin"><button class="btn small" data-act="manage-photos">Manage moving photos (${reelSrcs.length})</button></div>` : ""}
+  ${specs.length ? `<section class="block"><div class="wrap">
+    <div class="head"><div><h2>What I coach</h2></div></div>
+    <div class="svc">${specs.map(x => `<div>${esc(x)}</div>`).join("")}</div>
+  </div></section>` : ""}
+  <section class="block"><div class="wrap">
+    <div class="head"><div><h2>How every program works</h2><p>Measured from day one, so you can see exactly what changed.</p></div></div>
+    <ol class="steps">
+      <li><b>Assess</b><span>Posture check, InBody scan, weight and body measurements to find your starting point.</span></li>
+      <li><b>Train</b><span>A program built for your body and goal, with every session tracked in your package.</span></li>
+      <li><b>Re-assess</b><span>Two re-assessments with side-by-side charts, so progress is shown in numbers, not guesses.</span></li>
+    </ol>
+  </div></section>
+  <section class="block" id="results"><div class="wrap">
+    <div class="head"><div><h2>Transformations</h2><p>Real clients, real results. Tap a photo to see the story.</p></div>
+      ${S.admin ? `<button class="btn primary" data-act="add-trans">Upload photos</button>` : ""}</div>
+  </div>
+    ${trans.length ? `<div class="reel treel"><div class="reel-track" style="--dur:${Math.max(16, trans.length * 8)}s">${trans.concat(trans).map((t, k) => transCard(t, k >= trans.length)).join("")}</div></div>`
+      : `<div class="wrap"><div class="empty"><b>No transformations yet</b>${S.admin ? "Upload as many before-and-after photos as you like. Tap any photo later to add who it is, their age and how long it took." : "Check back soon."}</div></div>`}
+  </section>
+  <section class="block" id="contact"><div class="wrap">
+    <div class="contactband">
+      <div><h2>Ready to start?</h2><p>Message Ahmed to book your first assessment and train with him at Fitness Time.</p></div>
+      <div class="clines">
+        ${s.phone ? `<div class="cline phone"><div><small>Call / WhatsApp</small><b>${esc(s.phone)}</b></div><div class="pacts2"><a class="btn" href="tel:${esc(String(s.phone).replace(/[^\d+]/g, ""))}">Call</a><a class="btn wa" href="https://wa.me/${esc(String(s.phone).replace(/\D/g, ""))}" target="_blank" rel="noopener">WhatsApp</a></div></div>` : ""}
+        ${MODE === "site" ? `<div class="cline"><div><small>Already training with Ahmed?</small><b>See your program and progress</b></div><div class="pacts2"><a class="btn" href="#me">Client login</a></div></div>` : ""}
+        ${!s.phone ? `<div class="cline"><div><small>Contact</small><b>${S.admin ? "Add a WhatsApp number in Edit profile" : "Ask for Ahmed at Fitness Time"}</b></div></div>` : ""}
+      </div>
+    </div>
+  </div></section>`;
+}
+function transCard(t, dup) {
+  const meta = [t.name, t.age && "Age " + t.age, t.duration].filter(Boolean).join(" · ");
+  return `<button class="tslide" data-act="view-trans" data-id="${esc(t.id)}" ${dup ? 'aria-hidden="true" tabindex="-1"' : `aria-label="Open ${esc(t.name || "transformation")}"`}>
+    ${img(t.photoId || t.afterId, t.name || "Transformation")}${meta ? `<span class="tcap">${esc(meta)}</span>` : ""}</button>`;
+}
+
+/* ---------- packages ---------- */
+const today = () => { const d = new Date(); return d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0"); };
+const fmtDate = iso => { if (!iso) return ""; const d = new Date(iso + "T00:00:00"); return isNaN(d) ? iso : d.toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" }); };
+const PRESETS = [["Starter · 8 sessions", 8], ["Standard · 12 sessions", 12], ["Pro · 16 sessions", 16], ["Elite · 24 sessions", 24]];
+function pkgState(b) {
+  const done = (b.log || []).length, total = Number(b.total) || 0;
+  const left = Math.max(0, total - done);
+  const expired = b.expiry && b.expiry < today() && done < total;
+  const finished = total > 0 && done >= total;
+  return { done, total, left, expired, finished, active: !finished && !expired };
+}
+const clientPkgs = cid => Object.values(S.bookings).filter(b => b.clientId === cid).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+const activePkg = cid => clientPkgs(cid).find(b => pkgState(b).active);
+function ring(done, total) {
+  const r = 31, c = 2 * Math.PI * r, f = total ? Math.min(1, done / total) : 0;
+  return `<div class="ring ${f >= 1 ? "full" : ""}" role="img" aria-label="${done} of ${total} sessions done">
+    <svg viewBox="0 0 76 76"><circle class="trk" cx="38" cy="38" r="${r}"/><circle class="val" cx="38" cy="38" r="${r}" stroke-dasharray="${(c * f).toFixed(1)} ${c.toFixed(1)}"/></svg>
+    <b>${done}/${total}</b></div>`;
+}
+function pkgCard(b, showClient) {
+  const st = pkgState(b), c = S.clients[b.clientId] || { name: "Deleted client" };
+  const log = (b.log || []).slice().sort((x, y) => String(x.d).localeCompare(String(y.d)));
+  const last = log[log.length - 1];
+  const badge = st.finished ? `<span class="badge ok">Completed</span>` : st.expired ? `<span class="badge exp">Expired</span>` : st.left <= 2 ? `<span class="badge low">${st.left} left</span>` : "";
+  return `<article class="pcard ${st.active ? "" : "done"}">
+    ${ring(st.done, st.total)}
+    <div style="min-width:0">
+      ${showClient ? `<a class="who" href="#client-${esc(b.clientId)}"><span class="av">${c.photoId ? img(c.photoId, c.name) : esc(initials(c.name))}</span>${esc(c.name)}</a>` : ""}
+      <h3>${esc(b.pkg || "Package")}${badge}</h3>
+      <div class="meta">${esc([b.start && "Started " + fmtDate(b.start), b.expiry && "Expires " + fmtDate(b.expiry), b.price].filter(Boolean).join(" · "))}</div>
+      <div class="meta">${last ? "Last session " + esc(fmtDate(last.d)) : "No sessions yet"} · ${st.left} remaining</div>
+      ${log.length ? `<details class="hist"><summary>Session history (${log.length})</summary><div class="log">${log.map((l, i) =>
+        `<span>#${i + 1} · ${esc(fmtDate(l.d))}${S.admin ? `<button type="button" data-act="rm-session" data-id="${esc(b.id)}" data-t="${esc(l.t)}" aria-label="Remove session ${i + 1}" title="Remove">×</button>` : ""}</span>`).join("")}</div></details>` : ""}
+    </div>
+    ${S.admin ? `<div class="pacts">
+      ${!st.finished ? `<button class="btn primary small" data-act="log-session" data-id="${esc(b.id)}">+ Session done</button>` : ""}
+      <button class="btn small" data-act="edit-booking" data-id="${esc(b.id)}">Edit</button>
+    </div>` : ""}
+  </article>`;
+}
+function bookingsView() {
+  const all = Object.values(S.bookings).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const active = all.filter(b => pkgState(b).active), past = all.filter(b => !pkgState(b).active);
+  const month = today().slice(0, 7);
+  const thisMonth = all.reduce((n, b) => n + (b.log || []).filter(l => String(l.d).startsWith(month)).length, 0);
+  const low = active.filter(b => pkgState(b).left <= 2).length;
+  return `<section class="block"><div class="wrap">
+    <div class="head"><div><h2>Packages</h2><p>Track every client's sessions. Tap “+ Session done” after each workout.</p></div>
+      <button class="btn primary" data-act="add-booking" ${Object.keys(S.clients).length ? "" : "disabled title=\"Add a client first\""}>New package</button></div>
+    <div class="sum">
+      <div><b>${active.length}</b><span>Active packages</span></div>
+      <div><b>${thisMonth}</b><span>Sessions this month</span></div>
+      <div><b>${low}</b><span>Running low (≤2 left)</span></div>
+    </div>
+    ${active.length ? `<div class="plist">${active.map(b => pkgCard(b, true)).join("")}</div>`
+      : `<div class="empty"><b>No active packages</b>${Object.keys(S.clients).length ? "Create a package for a client to start counting sessions." : "Add a client first, then create their package."}</div>`}
+    ${past.length ? `<div class="sub">Completed & expired</div><div class="plist">${past.map(b => pkgCard(b, true)).join("")}</div>` : ""}
+  </div></section>`;
+}
+function editBooking(id, clientId) {
+  const b = id ? S.bookings[id] : { clientId, start: today(), total: 12 };
+  const clients = Object.values(S.clients).sort((a, c) => String(a.name).localeCompare(String(c.name)));
+  const preset = PRESETS.find(p => p[0] === b.pkg);
+  openModal({
+    title: id ? "Edit package" : "New package",
+    body: `<div class="field"><label for="f-clientId">Client</label><select id="f-clientId" name="clientId" required>
+        ${clients.map(c => `<option value="${esc(c.id)}" ${c.id === b.clientId ? "selected" : ""}>${esc(c.name)}</option>`).join("")}</select></div>
+      <div class="field"><label for="f-preset">Package</label><select id="f-preset" name="preset">
+        ${PRESETS.map(p => `<option value="${esc(p[0])}" data-n="${p[1]}" ${preset && preset[0] === p[0] ? "selected" : ""}>${esc(p[0])}</option>`).join("")}
+        <option value="" ${id && !preset ? "selected" : ""}>Custom…</option></select></div>
+      <div class="two">${field("pkg", "Package name", b.pkg || "")}${field("total", "Number of sessions", b.total || 12, "number", 'min="1" max="200" required')}</div>
+      <div class="two">${field("start", "Start date", b.start || "", "date")}${field("expiry", "Expiry date (optional)", b.expiry || "", "date")}</div>
+      ${field("price", "Price (optional)", b.price || "", "text", 'placeholder="e.g. 2,400 SAR"')}
+      ${field("notes", "Notes", b.notes || "", "textarea")}
+      ${id ? `<p class="meta" style="color:var(--muted);font-size:14px">${pkgState(b).done} sessions logged so far. Remove single sessions from the session history on the package card.</p>` : ""}`,
+    submit: id ? "Save" : "Create package",
+    onSubmit: async fd => {
+      const total = Math.round(Number(fd.get("total")));
+      if (!fd.get("clientId")) throw new Error("Pick a client.");
+      if (!(total >= 1)) throw new Error("Enter how many sessions the package has.");
+      const pkg = String(fd.get("pkg") || "").trim() || String(fd.get("preset") || "").trim() || total + " sessions";
+      const d = { clientId: String(fd.get("clientId")), pkg, total, start: String(fd.get("start") || ""), expiry: String(fd.get("expiry") || ""),
+        price: String(fd.get("price") || "").trim(), notes: String(fd.get("notes") || "").trim(), log: b.log || [], createdAt: b.createdAt || Date.now() };
+      await S.db.doc("bookings/" + (id || newId("b"))).set(d); toast(id ? "Package saved" : "Package created");
+    },
+    onDelete: id ? async () => { await S.db.doc("bookings/" + id).delete(); toast("Package deleted"); } : null
+  });
+  const sel = document.getElementById("f-preset"), name = document.getElementById("f-pkg"), tot = document.getElementById("f-total");
+  const sync = () => { const o = sel.selectedOptions[0]; if (o && o.dataset.n) { name.value = o.value; tot.value = o.dataset.n; } };
+  sel.addEventListener("change", sync);
+  if (!id) sync();
+}
+const busy = new Set();
+async function writeLog(id, fn, msg) {
+  if (busy.has(id)) return; busy.add(id);
+  try {
+    const b = S.bookings[id]; if (!b) return;
+    const log = fn((b.log || []).slice());
+    await S.db.doc("bookings/" + id).update({ log });
+    const st = pkgState({ ...b, log });
+    toast(msg(st));
+  } catch (x) { toast(x?.message || "Couldn't save. Try again."); }
+  finally { busy.delete(id); }
+}
+
+function clientsView() {
+  const list = Object.values(S.clients).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  return `<section class="block"><div class="wrap">
+    <div class="head"><div><h2>Clients</h2><p>${list.length} client${list.length === 1 ? "" : "s"}</p></div>
+      <button class="btn primary" data-act="add-client">Add client</button></div>
+    ${list.length ? `<div class="tools"><input class="search" id="csearch" type="search" placeholder="Search by name, phone or email" aria-label="Search clients"></div>
+    <div class="cgrid" id="cgrid">${list.map(c => `
+      <a class="ccard" href="#client-${esc(c.id)}" data-q="${esc((c.name + " " + (c.phone || "") + " " + (c.email || "")).toLowerCase())}">
+        <div class="av">${c.photoId ? img(c.photoId, c.name) : esc(initials(c.name))}</div>
+        <div class="info"><h3>${esc(c.name)}</h3><div class="meta">${esc(c.phone || "No phone")}</div><div class="meta">${esc(c.email || "No email")}</div>${(() => { const a = activePkg(c.id); if (!a) return ""; const st = pkgState(a); return `<span class="counter">${st.done}/${st.total} sessions</span>`; })()}</div>
+      </a>`).join("")}</div>`
+    : `<div class="empty"><b>No clients yet</b>Add your first client with their name, phone, email and photo.</div>`}
+  </div></section>`;
+}
+
+/* ---------- shared helpers for drafts ---------- */
+const ui = { tab: {}, drafts: {}, editProg: {}, editTpl: null, newProg: {} };
+const num = v => { const n = parseFloat(String(v ?? "").replace(",", ".")); return isFinite(n) ? n : null; };
+const getPath = (o, p) => p.split(".").reduce((a, k) => a == null ? undefined : a[k], o);
+function setPath(o, p, v) {
+  const ks = p.split("."); let c = o;
+  for (let i = 0; i < ks.length - 1; i++) { const k = ks[i]; if (c[k] == null || typeof c[k] !== "object") c[k] = /^\d+$/.test(ks[i + 1]) ? [] : {}; c = c[k]; }
+  c[ks[ks.length - 1]] = v;
+}
+const clone = o => JSON.parse(JSON.stringify(o || {}));
+function draft(key, init) {
+  const d = ui.drafts[key];
+  if (!d || !d.dirty) ui.drafts[key] = { data: init(), dirty: false };
+  return ui.drafts[key];
+}
+const inp = (d, path, attrs = "") => `<input data-b="${esc(path)}" value="${esc(getPath(d.data, path) ?? "")}" ${attrs}>`;
+const fmt1 = v => v == null ? "—" : (Math.round(v * 10) / 10).toString();
+
+/* ---------- assessment model ---------- */
+const STAGES = [["initial", "Assessment", "Initial"], ["re1", "Re-assessment 1", "Re 1"], ["re2", "Re-assessment 2", "Re 2"]];
+const SEV = ["Normal", "Mild", "Moderate", "Severe"];
+const POSTURE = [
+  ["fhp", "Forward head posture", "Head & neck", "head"],
+  ["headTilt", "Head tilt", "Head & neck", "head", 1],
+  ["roundSh", "Rounded shoulders", "Shoulders", "shoulders", 1],
+  ["elevSh", "Elevated shoulder", "Shoulders", "shoulders", 1],
+  ["winged", "Winged scapula", "Shoulders", "shoulders", 1],
+  ["kypho", "Excess thoracic kyphosis (hunched upper back)", "Spine", "upper"],
+  ["scol", "Scoliosis / lateral shift", "Spine", "upper", 1],
+  ["lordo", "Excess lumbar lordosis (arched lower back)", "Spine", "lower"],
+  ["flat", "Flat back", "Spine", "lower"],
+  ["sway", "Sway back", "Spine", "lower"],
+  ["apt", "Anterior pelvic tilt", "Pelvis & hips", "pelvis"],
+  ["ppt", "Posterior pelvic tilt", "Pelvis & hips", "pelvis"],
+  ["latPel", "Lateral pelvic tilt (hip hike)", "Pelvis & hips", "pelvis", 1],
+  ["pelRot", "Pelvic rotation", "Pelvis & hips", "pelvis", 1],
+  ["valgus", "Knee valgus (knock knees)", "Knees", "knees", 1],
+  ["varus", "Knee varus (bow legs)", "Knees", "knees", 1],
+  ["hyper", "Knee hyperextension", "Knees", "knees", 1],
+  ["pron", "Foot pronation / flat feet", "Feet & ankles", "feet", 1],
+  ["supin", "Foot supination / high arch", "Feet & ankles", "feet", 1],
+  ["turnOut", "Feet turned out", "Feet & ankles", "feet", 1],
+].map(([k, n, g, r, side]) => ({ k, n, g, r, side: !!side }));
+const CIRC = [["neck", "Neck"], ["shoulders", "Shoulders"], ["chest", "Chest"], ["waist", "Waist"], ["abdomen", "Abdomen (navel)"], ["hips", "Hips"],
+  ["armR", "Arm R relaxed"], ["armL", "Arm L relaxed"], ["flexR", "Arm R flexed"], ["flexL", "Arm L flexed"], ["forearmR", "Forearm R"], ["forearmL", "Forearm L"],
+  ["thighR", "Thigh R"], ["thighL", "Thigh L"], ["calfR", "Calf R"], ["calfL", "Calf L"]];
+const INBODY = [["pbf", "Body fat", "%"], ["bfm", "Body fat mass", "kg"], ["smm", "Skeletal muscle mass", "kg"], ["vfl", "Visceral fat level", ""],
+  ["bmr", "BMR", "kcal"], ["tbw", "Total body water", "L"], ["score", "InBody score", "/100"]];
+const aDoc = (cid, st) => S.assessments[cid + "_" + st];
+const sevOf = (p, k) => Number(p?.[k]?.sev) || 0;
+const postureScore = p => Math.round(100 - POSTURE.reduce((n, it) => n + sevOf(p, it.k), 0) / (POSTURE.length * 3) * 100);
+const issueCount = p => POSTURE.filter(it => sevOf(p, it.k) > 0).length;
+const bmi = d => { const h = num(d.height), w = num(d.weight); return h && w ? w / ((h / 100) ** 2) : null; };
+function patterns(p) {
+  const out = [];
+  if (sevOf(p, "fhp") && (sevOf(p, "roundSh") || sevOf(p, "kypho"))) out.push(["Upper crossed syndrome", "Tight chest and upper traps, weak deep neck flexors and mid back. Prioritise face pulls, rows, chin tucks and pec stretches."]);
+  if (sevOf(p, "apt") && sevOf(p, "lordo")) out.push(["Lower crossed syndrome", "Tight hip flexors and lower back, weak glutes and abs. Prioritise glute bridges, dead bugs and hip flexor stretches."]);
+  if (sevOf(p, "ppt") && sevOf(p, "flat")) out.push(["Flat-back pattern", "Tight hamstrings and abs, weak hip flexors and spinal extensors."]);
+  if (sevOf(p, "valgus") && sevOf(p, "pron")) out.push(["Knee valgus with pronation", "Strengthen glute medius and foot arch; watch knee tracking in squats and lunges."]);
+  return out;
+}
+function bodyMap(p) {
+  // front view: client's right is on the viewer's left
+  const pts = { head: [[60, 20]], upper: [[60, 72]], lower: [[60, 106]],
+    shoulders: { R: [34, 52], L: [86, 52] }, pelvis: { R: [46, 130], L: [74, 130] }, knees: { R: [49, 194], L: [71, 194] }, feet: { R: [47, 248], L: [73, 248] } };
+  const marks = {};
+  POSTURE.forEach(it => {
+    const s = sevOf(p, it.k); if (!s) return;
+    const reg = pts[it.r]; let list;
+    if (Array.isArray(reg)) list = reg;
+    else { const side = p[it.k]?.side; list = side === "L" ? [reg.L] : side === "R" ? [reg.R] : [reg.L, reg.R]; }
+    list.forEach(xy => { const k = xy.join(","); marks[k] = Math.max(marks[k] || 0, s); });
+  });
+  const col = ["", "var(--warn)", "var(--serious)", "var(--crit)"];
+  return `<svg viewBox="0 0 120 270" role="img" aria-label="Body map of flagged posture issues">
+    <g fill="var(--figure)">
+      <circle cx="60" cy="20" r="13"/><rect x="54" y="31" width="12" height="11"/>
+      <path d="M30 46 Q60 38 90 46 L86 96 Q84 118 80 126 L40 126 Q36 118 34 96 Z"/>
+      <path d="M30 48 Q20 52 18 80 L14 122 Q13 128 18 128 L22 126 L28 86 L33 60 Z"/>
+      <path d="M90 48 Q100 52 102 80 L106 122 Q107 128 102 128 L98 126 L92 86 L87 60 Z"/>
+      <path d="M40 124 L80 124 L82 146 L62 148 L60 140 L58 148 L38 146 Z"/>
+      <path d="M39 144 L58 146 L56 200 L54 240 L44 240 L42 200 Z"/><path d="M81 144 L62 146 L64 200 L66 240 L76 240 L78 200 Z"/>
+      <ellipse cx="48" cy="246" rx="8" ry="4"/><ellipse cx="72" cy="246" rx="8" ry="4"/>
+    </g>
+    <text x="8" y="264" font-size="9" fill="var(--muted)">R</text><text x="106" y="264" font-size="9" fill="var(--muted)">L</text>
+    ${Object.entries(marks).map(([k, s]) => { const [x, y] = k.split(","); return `<circle cx="${x}" cy="${y}" r="${4 + s}" fill="${col[s]}" stroke="var(--surface)" stroke-width="2"/>`; }).join("")}
+  </svg>`;
+}
+const bodyLegend = `<div class="legend"><span><i style="background:var(--warn)"></i>Mild</span><span><i style="background:var(--serious)"></i>Moderate</span><span><i style="background:var(--crit)"></i>Severe</span></div>`;
+
+function fileThumb(d, path, label, accept) {
+  const id = getPath(d.data, path);
+  const isPdf = path === "ib.file" && d.data.ib?.fileType === "application/pdf";
+  return `<div class="upl">
+    <div class="uplbox">${id ? (isPdf ? `<a href="${esc(blob(id))}" data-img="${esc(id)}" target="_blank" rel="noopener" class="pdf">Open InBody PDF</a>` : `<a href="${esc(blob(id))}" data-img="${esc(id)}" target="_blank" rel="noopener">${img(id, label)}</a>`) : `<span>${esc(label)}</span>`}</div>
+    <label class="btn small">${id ? "Replace" : "Upload"}<input type="file" data-up="${esc(path)}" accept="${accept || "image/*"}" hidden></label>
+  </div>`;
+}
+
+function assessmentForm(c, st) {
+  const key = "as:" + c.id + "_" + st;
+  const prev = STAGES.map(s => aDoc(c.id, s[0])).filter(Boolean);
+  const d = draft(key, () => {
+    const doc = aDoc(c.id, st);
+    if (doc) return clone(doc);
+    return { date: today(), height: prev.find(x => x.height)?.height || "", posture: {}, m: {}, ib: {}, photos: {} };
+  });
+  const p = d.data.posture || {};
+  const stageName = STAGES.find(s => s[0] === st)[1];
+  const exists = !!aDoc(c.id, st);
+  const groups = [...new Set(POSTURE.map(x => x.g))];
+  const b = bmi(d.data);
+  return `<div class="aform" data-draft="${esc(key)}">
+    ${st !== "initial" && !aDoc(c.id, "initial") ? `<p class="note">Tip: fill in the first Assessment before this one, so the progress charts have a starting point.</p>` : ""}
+    <div class="fsec"><h3>${esc(stageName)} date</h3>
+      <div class="fgrid"><label class="f">Date${inp(d, "date", 'type="date"')}</label></div></div>
+
+    <div class="fsec"><h3>Posture assessment</h3>
+      <div class="post">
+        <div class="map"><div id="bodymap">${bodyMap(p)}</div>${bodyLegend}
+          <div class="score"><b id="pscore">${postureScore(p)}</b><span>Posture score / 100</span></div>
+          <div id="patterns">${patternsHtml(p)}</div></div>
+        <div class="ptable">${groups.map(g => `<div class="pgroup"><h4>${esc(g)}</h4>${POSTURE.filter(x => x.g === g).map(it => `
+          <div class="prow"><span>${esc(it.n)}</span>
+            <select data-b="posture.${it.k}.sev" aria-label="${esc(it.n)} severity">${SEV.map((s, i) => `<option value="${i}" ${sevOf(p, it.k) === i ? "selected" : ""}>${s}</option>`).join("")}</select>
+            ${it.side ? `<select data-b="posture.${it.k}.side" aria-label="${esc(it.n)} side">${[["", "Both"], ["R", "Right"], ["L", "Left"]].map(([v, l]) => `<option value="${v}" ${(p[it.k]?.side || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : `<span></span>`}
+          </div>`).join("")}</div>`).join("")}
+          <label class="f">Posture notes<textarea data-b="pnotes" rows="3">${esc(d.data.pnotes || "")}</textarea></label>
+        </div>
+      </div>
+      <div class="photos">${fileThumb(d, "photos.front", "Front photo")}${fileThumb(d, "photos.side", "Side photo")}${fileThumb(d, "photos.back", "Back photo")}</div>
+    </div>
+
+    <div class="fsec"><h3>Weight & body measurements</h3>
+      <div class="fgrid">
+        <label class="f">Height (cm)${inp(d, "height", 'inputmode="decimal"')}</label>
+        <label class="f">Weight (kg)${inp(d, "weight", 'inputmode="decimal"')}</label>
+        <div class="f">BMI<output id="bmi">${b ? fmt1(b) : "—"}</output></div>
+      </div>
+      <h4 class="mini">Circumferences (cm)</h4>
+      <div class="fgrid">${CIRC.map(([k, l]) => `<label class="f">${esc(l)}${inp(d, "m." + k, 'inputmode="decimal"')}</label>`).join("")}</div>
+    </div>
+
+    <div class="fsec"><h3>InBody</h3>
+      <div class="ibwrap">
+        ${fileThumb(d, "ib.file", "InBody sheet (photo or PDF)", "image/*,application/pdf")}
+        <div class="fgrid" style="flex:1">
+          <label class="f">InBody date${inp(d, "ib.date", 'type="date"')}</label>
+          ${INBODY.map(([k, l, u]) => `<label class="f">${esc(l)}${u ? ` (${esc(u)})` : ""}${inp(d, "ib." + k, 'inputmode="decimal"')}</label>`).join("")}
+        </div>
+      </div>
+      <label class="f">Notes<textarea data-b="notes" rows="3">${esc(d.data.notes || "")}</textarea></label>
+    </div>
+
+    <div class="savebar">
+      <span class="unsaved" ${d.dirty ? "" : "hidden"}>Unsaved changes</span>
+      ${exists && aDoc(c.id, st).updatedAt ? `<span class="meta">Last saved ${esc(new Date(aDoc(c.id, st).updatedAt || 0).toLocaleString())}</span>` : ""}
+      <span style="flex:1"></span>
+      ${d.dirty ? `<button class="btn small" data-act="discard" data-key="${esc(key)}">Discard</button>` : ""}
+      <button class="btn primary" data-act="save-assess" data-key="${esc(key)}" data-client="${esc(c.id)}" data-st="${st}">Save ${esc(stageName.toLowerCase())}</button>
+    </div>
+  </div>`;
+}
+function patternsHtml(p) {
+  const ps = patterns(p);
+  return ps.length ? `<div class="patt">${ps.map(([n, t]) => `<div><b>${esc(n)}</b>${esc(t)}</div>`).join("")}</div>` : "";
+}
+
+/* ---------- progress charts ---------- */
+const SER = ["var(--s1)", "var(--s2)", "var(--s3)"];
+function metricVals(cid, fn) { return STAGES.map(s => { const d = aDoc(cid, s[0]); return d ? fn(d) : null; }); }
+function miniLine(title, unit, vals, cid, better) {
+  const W = 300, H = 150, L = 14, R = 14, T = 26, B = 26;
+  const have = vals.map((v, i) => [v, i]).filter(([v]) => v != null);
+  if (!have.length) return "";
+  let lo = Math.min(...have.map(x => x[0])), hi = Math.max(...have.map(x => x[0]));
+  if (lo === hi) { lo -= 1; hi += 1; } const pad = (hi - lo) * .15; lo -= pad; hi += pad;
+  const x = i => L + i * (W - L - R) / 2, y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const path = have.map(([v, i], n) => (n ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join(" ");
+  const first = have[0], last = have[have.length - 1];
+  let delta = "";
+  if (have.length > 1) {
+    const dv = last[0] - first[0], good = better ? (better > 0 ? dv > 0 : dv < 0) : null;
+    delta = `<span class="delta ${dv === 0 || good == null ? "" : good ? "up" : "down"}">${dv > 0 ? "▲ +" : dv < 0 ? "▼ " : ""}${fmt1(dv)}${unit ? " " + esc(unit) : ""}</span>`;
+  }
+  return `<figure class="mchart"><figcaption><b>${esc(title)}</b>${delta}</figcaption>
+    <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)} across assessments">
+      ${[0, .5, 1].map(f => `<line x1="${L}" x2="${W - R}" y1="${(T + f * (H - T - B)).toFixed(1)}" y2="${(T + f * (H - T - B)).toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`).join("")}
+      <path d="${path}" fill="none" stroke="var(--muted)" stroke-width="2"/>
+      ${have.map(([v, i]) => { const dt = aDoc(cid, STAGES[i][0])?.date; return `
+        <circle cx="${x(i)}" cy="${y(v)}" r="6" fill="${SER[i]}" stroke="var(--surface)" stroke-width="2" data-tip="${esc(STAGES[i][1] + (dt ? " · " + fmtDate(dt) : "") + ": " + fmt1(v) + (unit ? " " + unit : ""))}"/>
+        <text x="${x(i)}" y="${y(v) - 11}" text-anchor="${i === 0 ? "start" : i === 2 ? "end" : "middle"}" font-size="12" font-weight="700" fill="var(--ink)">${fmt1(v)}</text>`; }).join("")}
+      ${STAGES.map((s, i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === 2 ? "end" : "middle"}" font-size="11" fill="var(--muted)">${s[2]}</text>`).join("")}
+    </svg></figure>`;
+}
+function groupedBars(cid) {
+  const rows = CIRC.filter(([k]) => !k.endsWith("L") || k === "neck" ? true : false).filter(([k]) => !["armL", "flexL", "forearmL", "thighL", "calfL"].includes(k))
+    .map(([k, l]) => ({ l, vals: metricVals(cid, d => num(d.m?.[k])) })).filter(r => r.vals.some(v => v != null));
+  if (!rows.length) return "";
+  const gw = 70, W = Math.max(520, rows.length * gw + 40), H = 230, T = 16, B = 40, L = 36;
+  const max = Math.max(...rows.flatMap(r => r.vals.filter(v => v != null))) * 1.1;
+  const y = v => T + (1 - v / max) * (H - T - B);
+  const ticks = [0, .25, .5, .75, 1].map(f => Math.round(max * f));
+  const bw = 14;
+  return `<div class="hscroll"><svg viewBox="0 0 ${W} ${H}" width="${W}" style="max-width:none" role="img" aria-label="Body circumferences by assessment">
+    ${ticks.map(t => `<line x1="${L}" x2="${W}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}" stroke="var(--line)"/><text x="${L - 6}" y="${(y(t) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--muted)">${t}</text>`).join("")}
+    ${rows.map((r, gi) => { const gx = L + 10 + gi * gw; return r.vals.map((v, i) => v == null ? "" :
+      `<rect x="${gx + i * (bw + 2)}" y="${y(v).toFixed(1)}" width="${bw}" height="${(H - B - y(v)).toFixed(1)}" rx="3" fill="${SER[i]}" data-tip="${esc(r.l + " · " + STAGES[i][1] + ": " + fmt1(v) + " cm")}"/>`).join("")
+      + `<text x="${gx + 23}" y="${H - B + 16}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(r.l.replace(" relaxed", "").replace(" (navel)", ""))}</text>`; }).join("")}
+  </svg></div>`;
+}
+const legendHtml = `<div class="legend">${STAGES.map((s, i) => `<span><i style="background:${SER[i]}"></i>${s[1]}</span>`).join("")}</div>`;
+function progressView(c) {
+  const docs = STAGES.map(s => aDoc(c.id, s[0]));
+  if (!docs.some(Boolean)) return `<div class="empty"><b>No assessments yet</b>Save the first Assessment, then Re-assessment 1 and 2, and the charts will appear here.</div>`;
+  const rows = [
+    ["Date", d => d.date ? fmtDate(d.date) : null, "", 0, true],
+    ["Weight", d => num(d.weight), "kg", 0],
+    ["BMI", d => bmi(d), "", -1],
+    ["Body fat", d => num(d.ib?.pbf), "%", -1],
+    ["Body fat mass", d => num(d.ib?.bfm), "kg", -1],
+    ["Skeletal muscle mass", d => num(d.ib?.smm), "kg", 1],
+    ["Visceral fat level", d => num(d.ib?.vfl), "", -1],
+    ["BMR", d => num(d.ib?.bmr), "kcal", 1],
+    ["Total body water", d => num(d.ib?.tbw), "L", 0],
+    ["InBody score", d => num(d.ib?.score), "", 1],
+    ["Posture score", d => postureScore(d.posture || {}), "/100", 1],
+    ["Posture issues", d => issueCount(d.posture || {}), "", -1],
+    ...CIRC.map(([k, l]) => [l, d => num(d.m?.[k]), "cm", ["waist", "abdomen", "hips"].includes(k) ? -1 : 0]),
+  ];
+  const table = `<div class="hscroll"><table class="cmp"><thead><tr><th>Measure</th>${STAGES.map((s, i) => `<th><i style="background:${SER[i]}"></i>${s[1]}</th>`).join("")}<th>Change</th></tr></thead><tbody>
+    ${rows.map(([l, fn, u, better, text]) => {
+      const vs = docs.map(d => d ? fn(d) : null);
+      if (vs.every(v => v == null)) return "";
+      const have = vs.filter(v => v != null);
+      let ch = "";
+      if (!text && have.length > 1) { const dv = have[have.length - 1] - have[0]; const good = better ? (better > 0 ? dv > 0 : dv < 0) : null;
+        ch = `<span class="delta ${dv === 0 || good == null ? "" : good ? "up" : "down"}">${dv > 0 ? "+" : ""}${fmt1(dv)}</span>`; }
+      return `<tr><td>${esc(l)}${u ? ` <small>${esc(u)}</small>` : ""}</td>${vs.map(v => `<td>${v == null ? "—" : text ? esc(v) : fmt1(v)}</td>`).join("")}<td>${ch}</td></tr>`;
+    }).join("")}</tbody></table></div>`;
+  const flagged = POSTURE.filter(it => docs.some(d => d && sevOf(d.posture, it.k)));
+  const ptable = flagged.length ? `<div class="hscroll"><table class="cmp"><thead><tr><th>Posture issue</th>${STAGES.map((s, i) => `<th><i style="background:${SER[i]}"></i>${s[1]}</th>`).join("")}</tr></thead><tbody>
+    ${flagged.map(it => `<tr><td>${esc(it.n)}</td>${docs.map(d => { if (!d) return "<td>—</td>"; const s = sevOf(d.posture, it.k); return `<td><span class="sev s${s}">${SEV[s]}</span></td>`; }).join("")}</tr>`).join("")}
+    </tbody></table></div>` : `<p class="meta">No posture issues flagged in any assessment.</p>`;
+  return `${legendHtml}
+    <div class="mgrid">
+      ${miniLine("Weight", "kg", metricVals(c.id, d => num(d.weight)), c.id, 0)}
+      ${miniLine("Body fat", "%", metricVals(c.id, d => num(d.ib?.pbf)), c.id, -1)}
+      ${miniLine("Skeletal muscle", "kg", metricVals(c.id, d => num(d.ib?.smm)), c.id, 1)}
+      ${miniLine("Waist", "cm", metricVals(c.id, d => num(d.m?.waist)), c.id, -1)}
+      ${miniLine("Visceral fat", "", metricVals(c.id, d => num(d.ib?.vfl)), c.id, -1)}
+      ${miniLine("Posture score", "", metricVals(c.id, d => postureScore(d.posture || {})), c.id, 1)}
+    </div>
+    <div class="sub">Body measurements</div>${groupedBars(c.id) || `<p class="meta">Add circumferences to see this chart.</p>`}
+    <div class="sub">Full comparison</div>${table}
+    <div class="sub">Posture comparison</div>${ptable}`;
+}
+
+/* ---------- workouts ---------- */
+const T = (name, goal, days) => ({ name, goal, days: days.map(([n, ex]) => ({ name: n, ex: ex.map(s => { const [en, sets, reps, rest] = s.split("|"); return { n: en, s: sets, r: reps, rest: rest || "", note: "" }; }) })) });
+const BUILTIN = {
+  "builtin-fullbody": T("Full Body Beginner", "Build a base of strength and technique · 3 days/week", [
+    ["Day A", ["Goblet Squat|3|10-12|60s", "Dumbbell Bench Press|3|10-12|60s", "Lat Pulldown|3|10-12|60s", "Romanian Deadlift|3|10|90s", "Plank|3|30s|45s"]],
+    ["Day B", ["Leg Press|3|12|60s", "Seated Cable Row|3|12|60s", "Dumbbell Shoulder Press|3|10|60s", "Walking Lunges|2|10/leg|60s", "Dead Bug|3|10/side|45s"]],
+    ["Day C", ["Trap Bar Deadlift|3|8|90s", "Incline Dumbbell Press|3|10|60s", "Chest-Supported Row|3|10|60s", "Lying Leg Curl|3|12|60s", "Pallof Press|3|10/side|45s"]]]),
+  "builtin-upperlower": T("Upper / Lower", "Muscle and strength · 4 days/week", [
+    ["Upper 1", ["Barbell Bench Press|4|6-8|2m", "Barbell Row|4|8|90s", "Overhead Press|3|8-10|90s", "Pull-Up|3|max|90s", "Cable Lateral Raise|3|15|45s", "Triceps Pushdown|3|12|45s"]],
+    ["Lower 1", ["Back Squat|4|6-8|2m", "Romanian Deadlift|3|8-10|90s", "Bulgarian Split Squat|3|10/leg|60s", "Leg Extension|3|12-15|45s", "Standing Calf Raise|4|12|45s"]],
+    ["Upper 2", ["Incline Dumbbell Press|4|8-10|90s", "Lat Pulldown|4|10|60s", "Dumbbell Shoulder Press|3|10|60s", "Seated Cable Row|3|12|60s", "Dumbbell Curl|3|12|45s", "Face Pull|3|15|45s"]],
+    ["Lower 2", ["Deadlift|3|5|2-3m", "Leg Press|3|10-12|90s", "Hip Thrust|3|10|90s", "Lying Leg Curl|3|12|60s", "Hanging Knee Raise|3|12|45s"]]]),
+  "builtin-ppl": T("Push / Pull / Legs", "Hypertrophy · 3 or 6 days/week", [
+    ["Push", ["Barbell Bench Press|4|8|2m", "Incline Dumbbell Press|3|10|90s", "Overhead Press|3|8-10|90s", "Cable Lateral Raise|3|15|45s", "Cable Fly|3|12-15|45s", "Overhead Triceps Extension|3|12|45s"]],
+    ["Pull", ["Pull-Up|4|6-10|2m", "Barbell Row|3|8-10|90s", "Seated Cable Row|3|12|60s", "Face Pull|3|15|45s", "Barbell Curl|3|10|60s", "Hammer Curl|3|12|45s"]],
+    ["Legs", ["Back Squat|4|8|2m", "Romanian Deadlift|3|10|90s", "Leg Press|3|12|90s", "Lying Leg Curl|3|12|60s", "Standing Calf Raise|4|15|45s", "Cable Crunch|3|15|45s"]]]),
+  "builtin-fatloss": T("Fat Loss Circuit", "Burn fat, keep muscle · 3 circuits of 40s work / 20s rest", [
+    ["Circuit A", ["Kettlebell Swing|3|40s|20s", "Push-Up|3|40s|20s", "Goblet Squat|3|40s|20s", "TRX Row|3|40s|20s", "Mountain Climbers|3|40s|20s", "Rowing Machine|3|250m|60s"]],
+    ["Circuit B", ["Dumbbell Thruster|3|40s|20s", "Reverse Lunge|3|40s|20s", "Battle Ropes|3|30s|30s", "Dumbbell Renegade Row|3|40s|20s", "Burpee|3|30s|30s", "Assault Bike|3|30s sprint|60s"]],
+    ["Circuit C", ["Sled Push|4|20m|60s", "Box Step-Up|3|40s|20s", "Medicine Ball Slam|3|40s|20s", "Farmer's Carry|3|30m|45s", "Plank|3|45s|20s"]]]),
+  "builtin-posture": T("Posture Correction", "Fix upper and lower crossed patterns · 2-3 days/week or as warm-up", [
+    ["Upper body posture", ["Chin Tuck|3|12 (5s hold)|30s", "Wall Angel|3|10|30s", "Face Pull|3|15|45s", "Band Pull-Apart|3|20|30s", "Thoracic Extension on Foam Roller|2|10|30s", "Doorway Pec Stretch|3|30s/side|15s"]],
+    ["Lower body posture", ["Glute Bridge|3|15 (2s hold)|45s", "Dead Bug|3|10/side|30s", "Bird Dog|3|10/side|30s", "Half-Kneeling Hip Flexor Stretch|3|30s/side|15s", "Side Plank|3|30s/side|30s", "Clamshell|3|15/side|30s"]]]),
+};
+const EXERCISES = [...new Set(Object.values(BUILTIN).flatMap(t => t.days.flatMap(d => d.ex.map(e => e.n))).concat([
+  "Front Squat", "Hack Squat", "Leg Extension", "Seated Leg Curl", "Sumo Deadlift", "Dumbbell Row", "T-Bar Row", "Chin-Up", "Dip", "Close-Grip Bench Press",
+  "Arnold Press", "Rear Delt Fly", "Shrug", "Preacher Curl", "Skull Crusher", "Cable Crunch", "Russian Twist", "Treadmill Incline Walk", "Stair Climber", "Hip Abduction Machine"]))].sort();
+const allTemplates = () => ({ ...BUILTIN, ...S.templates });
+
+function progEditor(key, d, kind) {
+  const days = d.data.days || [];
+  return `<div class="peditor" data-draft="${esc(key)}">
+    <div class="fgrid wide">
+      <label class="f">${kind === "tpl" ? "Template name" : "Program name"}${inp(d, "name")}</label>
+      <label class="f">Goal / notes${inp(d, "goal")}</label>
+    </div>
+    ${days.map((day, i) => `<div class="pday">
+      <div class="pdhead"><input class="dname" data-b="days.${i}.name" value="${esc(day.name || "")}" aria-label="Day name">
+        <button class="btn small danger" data-act="rm-day" data-key="${esc(key)}" data-i="${i}">Remove day</button></div>
+      <div class="hscroll"><table class="extable"><thead><tr><th>Exercise</th><th>Sets</th><th>Reps</th><th>Rest</th><th>Notes</th><th></th></tr></thead><tbody>
+      ${(day.ex || []).map((e, j) => `<tr>
+        <td><input list="exlist" data-b="days.${i}.ex.${j}.n" value="${esc(e.n || "")}" aria-label="Exercise" class="exn"></td>
+        <td><input data-b="days.${i}.ex.${j}.s" value="${esc(e.s || "")}" aria-label="Sets" class="exs"></td>
+        <td><input data-b="days.${i}.ex.${j}.r" value="${esc(e.r || "")}" aria-label="Reps" class="exs"></td>
+        <td><input data-b="days.${i}.ex.${j}.rest" value="${esc(e.rest || "")}" aria-label="Rest" class="exs"></td>
+        <td><input data-b="days.${i}.ex.${j}.note" value="${esc(e.note || "")}" aria-label="Notes" class="exnote"></td>
+        <td class="exbtns"><button class="ib" data-act="mv-ex" data-key="${esc(key)}" data-i="${i}" data-j="${j}" data-dir="-1" aria-label="Move up">↑</button><button class="ib" data-act="mv-ex" data-key="${esc(key)}" data-i="${i}" data-j="${j}" data-dir="1" aria-label="Move down">↓</button><button class="ib" data-act="rm-ex" data-key="${esc(key)}" data-i="${i}" data-j="${j}" aria-label="Remove exercise">×</button></td>
+      </tr>`).join("")}</tbody></table></div>
+      <button class="btn small" data-act="add-ex" data-key="${esc(key)}" data-i="${i}">+ Exercise</button>
+    </div>`).join("")}
+    <button class="btn" data-act="add-day" data-key="${esc(key)}">+ Add day</button>
+    <div class="savebar">
+      <span class="unsaved" ${d.dirty ? "" : "hidden"}>Unsaved changes</span><span style="flex:1"></span>
+      <button class="btn small" data-act="close-editor" data-key="${esc(key)}">${d.dirty ? "Discard" : "Close"}</button>
+      <button class="btn primary" data-act="save-prog" data-key="${esc(key)}">Save</button>
+    </div>
+  </div>`;
+}
+function progRead(p) {
+  return `<div class="pdays">${(p.days || []).map(day => `<div class="pdread"><h4>${esc(day.name || "Day")}</h4><ol>${(day.ex || []).filter(e => e.n).map(e =>
+    `<li><b>${esc(e.n)}</b> <span>${esc([e.s && e.r ? e.s + " × " + e.r : e.s || e.r, e.rest && "rest " + e.rest].filter(Boolean).join(" · "))}</span>${e.note ? `<small>${esc(e.note)}</small>` : ""}</li>`).join("")}</ol></div>`).join("")}</div>`;
+}
+function workoutsView(c) {
+  const progs = Object.values(S.workouts).filter(w => w.clientId === c.id).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
+  const tpls = allTemplates();
+  const editing = ui.editProg[c.id];
+  const nw = ui.newProg[c.id];
+  return `<div class="newprog">
+      <div><b>New program</b><span class="meta">Build one from scratch or start from a template, then adjust it for ${esc(c.name.split(" ")[0])}.</span></div>
+      <div class="row">
+        <button class="btn" data-act="new-prog" data-client="${esc(c.id)}" data-tpl="">Custom program</button>
+        <select id="tplpick" aria-label="Template">${Object.entries(tpls).map(([id, t]) => `<option value="${esc(id)}">${esc(t.name)}</option>`).join("")}</select>
+        <button class="btn primary" data-act="new-prog" data-client="${esc(c.id)}" data-tpl="pick">Apply template</button>
+      </div></div>
+    ${progs.length ? progs.map(p => {
+      const key = "wp:" + p.id;
+      if (editing === p.id) { const d = draft(key, () => clone({ name: p.name, goal: p.goal, days: p.days || [] })); return `<div class="pcardw">${progEditor(key, d, "prog")}</div>`; }
+      return `<article class="pcardw"><div class="pwhead"><div><h3>${esc(p.name || "Program")}</h3><div class="meta">${esc([p.goal, p.source && "From " + p.source, p.createdAt && "Created " + new Date(p.createdAt).toLocaleDateString()].filter(Boolean).join(" · "))}</div></div>
+        <div class="row"><button class="btn small" data-act="edit-prog" data-client="${esc(c.id)}" data-id="${esc(p.id)}">Edit</button>
+        <button class="btn small" data-act="prog-to-tpl" data-id="${esc(p.id)}">Save as template</button>
+        <button class="btn small danger" data-act="del-prog" data-id="${esc(p.id)}">Delete</button></div></div>
+        ${progRead(p)}</article>`;
+    }).join("") : `<div class="empty"><b>No program yet</b>Create a custom program or apply a template above.</div>`}`;
+}
+function programsView() {
+  const custom = Object.values(S.templates).sort((a, b) => String(a.name).localeCompare(String(b.name)));
+  const ed = ui.editTpl;
+  const card = (id, t, builtin) => {
+    if (ed === id) { const d = draft("tp:" + id, () => clone({ name: t.name, goal: t.goal, days: t.days || [] })); return `<div class="pcardw">${progEditor("tp:" + id, d, "tpl")}</div>`; }
+    return `<article class="pcardw"><div class="pwhead"><div><h3>${esc(t.name)}${builtin ? ` <span class="badge low">Built-in</span>` : ""}</h3><div class="meta">${esc(t.goal || "")} · ${(t.days || []).length} days</div></div>
+      <div class="row">${builtin ? `<button class="btn small" data-act="dup-tpl" data-id="${esc(id)}">Duplicate to edit</button>`
+        : `<button class="btn small" data-act="edit-tpl" data-id="${esc(id)}">Edit</button><button class="btn small danger" data-act="del-tpl" data-id="${esc(id)}">Delete</button>`}</div></div>
+      <details><summary>Show exercises</summary>${progRead(t)}</details></article>`;
+  };
+  return `<section class="block"><div class="wrap">
+    <div class="head"><div><h2>Templates</h2><p>Ready-made programs you can apply to any client from their Workouts tab.</p></div>
+      <button class="btn primary" data-act="new-tpl">New template</button></div>
+    ${custom.length ? `<div class="sub">Your templates</div><div class="plist">${custom.map(t => card(t.id, t, false)).join("")}</div>` : ""}
+    <div class="sub">Built-in templates</div><div class="plist">${Object.entries(BUILTIN).map(([id, t]) => card(id, t, true)).join("")}</div>
+  </div></section>`;
+}
+
+/* ---------- client page with tabs ---------- */
+const TABS = [["overview", "Overview"], ["initial", "Assessment"], ["re1", "Re-assessment 1"], ["re2", "Re-assessment 2"], ["progress", "Progress"], ["workouts", "Workouts"]];
+function clientTabs(c) {
+  const t = ui.tab[c.id] || "overview";
+  const dot = st => aDoc(c.id, st) ? ` <span class="done-dot" title="Saved">●</span>` : "";
+  let body;
+  if (t === "overview") body = `<dl class="kv">
+      <div><dt>Phone</dt><dd>${esc(c.phone || "—")}</dd></div>
+      <div><dt>Email</dt><dd>${esc(c.email || "—")}</dd></div>
+      <div><dt>Age</dt><dd>${esc(c.age || "—")}</dd></div>
+      <div><dt>Goal</dt><dd>${esc(c.goal || "—")}</dd></div>
+    </dl>
+    ${c.notes ? `<p class="note">${esc(c.notes)}</p>` : ""}
+    ${loginBox(c)}
+    <div class="sub">Packages <button class="btn primary small" data-act="add-booking" data-client="${esc(c.id)}">New package</button></div>
+    ${(() => { const ps = clientPkgs(c.id); return ps.length ? `<div class="plist">${ps.map(b => pkgCard(b, false)).join("")}</div>` : `<div class="empty"><b>No packages yet</b>Create one to start counting sessions.</div>`; })()}`;
+  else if (t === "progress") body = progressView(c);
+  else if (t === "workouts") body = workoutsView(c);
+  else body = assessmentForm(c, t);
+  return `<div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" aria-selected="${k === t}" data-act="tab" data-client="${esc(c.id)}" data-t="${k}">${l}${STAGES.some(s => s[0] === k) ? dot(k) : ""}</button>`).join("")}</div>
+    <div class="tabbody">${body}</div>`;
+}
+
+function clientView(id) {
+  const c = S.clients[id];
+  if (!c) return `<section class="block"><div class="wrap"><div class="empty"><b>${S.loaded ? "Client not found" : "Loading…"}</b>${S.loaded ? "This client may have been deleted." : ""}</div><a class="back" href="#clients">← All clients</a></div></section>`;
+  return `<section><div class="wrap">
+    <a class="back" href="#clients">← All clients</a>
+    <div class="profile">
+      <div class="av lg">${c.photoId ? img(c.photoId, c.name) : esc(initials(c.name))}</div>
+      <div class="pname"><div class="eyebrow">Client profile</div><h1>${esc(c.name)}</h1></div>
+      <button class="btn" data-act="edit-client" data-id="${esc(c.id)}">Edit client</button>
+    </div>
+    ${clientTabs(c)}
+  </div></section>`;
+}
+
+function statusNote() {
+  if (MODE === "dashboard" && !S.admin) return "";
+  if (S.noConfig) return MODE === "dashboard" ? `<div class="wrap"><p class="note">This site isn't connected to its database yet. Add the Firebase settings in js/config.js.</p></div>` : "";
+  if (S.slow && !S.loaded) return `<div class="wrap"><p class="note">Still loading. Check your internet connection.</p></div>`;
+  return "";
+}
+
+/* ---------- coach login ---------- */
+function loginView() {
+  if (S.noConfig) return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">Coach dashboard</div><h1>Almost ready</h1><p class="note">The database isn't connected yet. Paste the Firebase settings into js/config.js and reload.</p></div></div></section>`;
+  if (!S.authReady) return `<section class="block"><div class="wrap"><div class="authcard"><p class="meta">Loading…</p></div></div></section>`;
+  return `<section class="block"><div class="wrap"><form id="loginform" class="authcard" novalidate>
+    <div class="eyebrow">Coach dashboard</div><h1>Sign in</h1>
+    ${S.denied ? `<p class="err">This account doesn't have access to the dashboard.</p>` : ""}
+    <div class="field"><label for="l-email">Email</label><input id="l-email" name="email" type="email" autocomplete="username" required></div>
+    <div class="field"><label for="l-pass">Password</label><input id="l-pass" name="password" type="password" autocomplete="current-password" required></div>
+    <p class="err" id="lerr"></p>
+    <div class="row"><button class="btn primary" type="submit">Sign in</button><button class="btn" type="button" data-act="reset-pass">Forgot password</button></div>
+  </form></div></section>`;
+}
+async function doLogin(f) {
+  const fd = new FormData(f), err = f.querySelector("#lerr"), btn = f.querySelector("[type=submit]");
+  const email = String(fd.get("email") || "").trim(), pass = String(fd.get("password") || "");
+  if (!email || !pass) { err.textContent = "Enter your email and password."; return; }
+  btn.disabled = true; btn.textContent = "Signing in…"; err.textContent = "";
+  try { S.denied = false; await firebase.auth().signInWithEmailAndPassword(email, pass); }
+  catch (x) {
+    err.textContent = /user-not-found|wrong-password|invalid-credential|invalid-login|invalid-email/.test(x?.code || "") ? "Wrong email or password." : x?.code === "auth/too-many-requests" ? "Too many tries. Wait a few minutes and try again." : "Couldn't sign in. Check your connection.";
+    btn.disabled = false; btn.textContent = "Sign in";
+  }
+}
+async function resetPass() {
+  const email = document.getElementById("l-email")?.value.trim();
+  if (!email) { toast("Type your email first, then tap Forgot password."); return; }
+  try { await firebase.auth().sendPasswordResetEmail(email); toast("Password reset email sent."); } catch { toast("Couldn't send the reset email. Check the address."); }
+}
+
+/* ---------- client portal (public site) ---------- */
+function loginBox(c) {
+  const first = esc(String(c.name || "").split(" ")[0] || "the client");
+  if (!c.pin || phone9(c.phone).length < 8) return `<div class="loginbox"><div><small>Client login</small><b>Off</b><span class="meta">Add ${first}'s phone and a 6-digit PIN in Edit client so they can see their program on the website.</span></div><button class="btn small" data-act="edit-client" data-id="${esc(c.id)}">Set up login</button></div>`;
+  const msg = `Hi ${String(c.name || "").split(" ")[0]}, this is Ahmed Maraay. You can follow your training program, assessments and package here:\n${siteUrl()}#me\nPhone: ${c.phone}\nPIN: ${c.pin}`;
+  const wa = waNum(c.phone);
+  return `<div class="loginbox"><div><small>Client login</small><b>${esc(c.phone)} · PIN ${esc(c.pin)}</b><span class="meta">${c.portalToken ? "Live on the website." : "Publishing…"}</span></div>
+    <div class="row">${wa ? `<a class="btn small wa" href="https://wa.me/${esc(wa)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Send login on WhatsApp</a>` : ""}<button class="btn small" data-act="copy" data-v="${esc(msg)}">Copy</button></div></div>`;
+}
+function portalPayload(c) {
+  const s = site();
+  return {
+    client: { id: c.id, name: c.name || "", goal: c.goal || "", age: c.age || "", photoId: c.photoId || "" },
+    coach: { name: s.name || "", phone: s.phone || "" },
+    bookings: clientPkgs(c.id).map(b => ({ id: b.id, clientId: c.id, pkg: b.pkg || "", total: b.total || 0, start: b.start || "", expiry: b.expiry || "", log: b.log || [], createdAt: b.createdAt || 0 })),
+    assessments: Object.fromEntries(STAGES.map(st => [st[0], aDoc(c.id, st[0])]).filter(x => x[1]).map(([k, d]) => { const { id, ...rest } = d; return [k, rest]; })),
+    workouts: Object.values(S.workouts).filter(w => w.clientId === c.id).map(w => ({ id: w.id, clientId: c.id, name: w.name || "", goal: w.goal || "", days: w.days || [], createdAt: w.createdAt || 0 })),
+  };
+}
+let syncT, syncing = false;
+function schedulePortalSync() { if (MODE !== "dashboard" || !S.admin) return; clearTimeout(syncT); syncT = setTimeout(portalSync, 1500); }
+async function portalSync() {
+  if (!S.loaded || syncing) { schedulePortalSync(); return; }
+  syncing = true;
+  try {
+    for (const c of Object.values(S.clients)) {
+      try {
+        const on = /^\d{6}$/.test(c.pin || "") && phone9(c.phone).length >= 8;
+        if (!on) {
+          if (c.portalToken) { await S.db.doc("portal/" + c.portalToken).delete(); await S.db.doc("clients/" + c.id).update({ portalToken: "", portalHash: "" }); }
+          continue;
+        }
+        const json = stable(portalPayload(c));
+        const [tok, h] = await Promise.all([portalToken(c.phone, c.pin), sha256(json)]);
+        if (tok === c.portalToken && h === c.portalHash) continue;
+        await S.db.doc("portal/" + tok).set({ ...JSON.parse(json), updatedAt: Date.now() });
+        if (c.portalToken && c.portalToken !== tok) await S.db.doc("portal/" + c.portalToken).delete().catch(() => {});
+        await S.db.doc("clients/" + c.id).update({ portalToken: tok, portalHash: h });
+      } catch (x) { console.warn("portal sync", c.id, x?.code || x); }
+    }
+  } finally { syncing = false; }
+}
+let portalUnsub = null;
+function openPortal(tok, silent) {
+  return new Promise(resolve => {
+    if (portalUnsub) portalUnsub();
+    let first = true;
+    portalUnsub = S.db.doc("portal/" + tok).onSnapshot(snap => {
+      if (!snap.exists) {
+        if (first) { first = false; portalUnsub(); portalUnsub = null; if (silent) store.del("am_portal"); resolve(false); return; }
+        closePortal(); toast("Your login changed. Ask Ahmed for your new PIN."); return;
+      }
+      const p = snap.data(), c = p.client || {};
+      S.portal = { tok, coach: p.coach || {}, updatedAt: p.updatedAt };
+      S.clients = { [c.id]: c };
+      S.bookings = Object.fromEntries((p.bookings || []).map(b => [b.id, b]));
+      S.assessments = Object.fromEntries(Object.entries(p.assessments || {}).map(([k, d]) => [c.id + "_" + k, { ...d, id: c.id + "_" + k }]));
+      S.workouts = Object.fromEntries((p.workouts || []).map(w => [w.id, w]));
+      render();
+      if (first) { first = false; resolve(true); }
+    }, () => { if (first) { first = false; resolve(false); } });
+  });
+}
+function closePortal() {
+  if (portalUnsub) { portalUnsub(); portalUnsub = null; }
+  store.del("am_portal"); S.portal = null; S.clients = {}; S.bookings = {}; S.assessments = {}; S.workouts = {}; ui.ptab = null;
+  render();
+}
+let ptries = 0, plockUntil = 0;
+async function doPortalLogin(f) {
+  const fd = new FormData(f), err = f.querySelector("#perr"), btn = f.querySelector("[type=submit]");
+  const phone = String(fd.get("phone") || ""), pin = String(fd.get("pin") || "").replace(/\s/g, "");
+  err.textContent = "";
+  if (!S.db) { err.textContent = "Client login isn't available yet."; return; }
+  if (Date.now() < plockUntil) { err.textContent = "Too many tries. Wait a minute and try again."; return; }
+  if (phone9(phone).length < 8) { err.textContent = "Enter the phone number you gave Ahmed."; return; }
+  if (!/^\d{6}$/.test(pin)) { err.textContent = "Your PIN is 6 digits."; return; }
+  btn.disabled = true; btn.textContent = "Checking…";
+  const ok = await openPortal(await portalToken(phone, pin));
+  btn.disabled = false; btn.textContent = "Open my program";
+  if (!ok) {
+    if (++ptries >= 5) { ptries = 0; plockUntil = Date.now() + 60000; }
+    err.textContent = "No match for that phone and PIN. Check them, or message Ahmed for your PIN.";
+    return;
+  }
+  ptries = 0;
+  if (fd.get("remember")) store.set("am_portal", S.portal.tok); else store.del("am_portal");
+  window.scrollTo(0, 0);
+}
+function assessmentRead(c, st) {
+  const d = aDoc(c.id, st), name = STAGES.find(x => x[0] === st)[1];
+  if (!d) return `<div class="empty"><b>${esc(name)}: not done yet</b>Ahmed adds it after your session.</div>`;
+  const p = d.posture || {}, b = bmi(d);
+  const kv = (l, v) => `<div><dt>${esc(l)}</dt><dd>${esc(v)}</dd></div>`;
+  const body = [["Weight", d.weight && d.weight + " kg"], ["Height", d.height && d.height + " cm"], ["BMI", b && fmt1(b)]].filter(x => x[1]);
+  const circ = CIRC.filter(([k]) => d.m?.[k]);
+  const ib = INBODY.filter(([k]) => d.ib?.[k]);
+  const found = POSTURE.filter(it => sevOf(p, it.k) > 0);
+  const ph = [["front", "Front"], ["side", "Side"], ["back", "Back"]].filter(([k]) => d.photos?.[k]);
+  const ibf = d.ib?.file;
+  return `<div class="aread">
+    <p class="meta">${esc(name)}${d.date ? " · " + esc(fmtDate(d.date)) : ""}</p>
+    ${body.length || circ.length ? `<div class="fsec"><h3>Weight & measurements</h3>${body.length ? `<dl class="kv">${body.map(([l, v]) => kv(l, v)).join("")}</dl>` : ""}
+      ${circ.length ? `<h4 class="mini">Circumferences (cm)</h4><dl class="kv">${circ.map(([k, l]) => kv(l, d.m[k])).join("")}</dl>` : ""}</div>` : ""}
+    ${ib.length || ibf ? `<div class="fsec"><h3>InBody${d.ib?.date ? " · " + esc(fmtDate(d.ib.date)) : ""}</h3>
+      ${ib.length ? `<dl class="kv">${ib.map(([k, l, u]) => kv(l, d.ib[k] + (u ? " " + u : ""))).join("")}</dl>` : ""}
+      ${ibf ? `<p style="margin-top:14px"><a class="btn small" href="${esc(blob(ibf))}" data-img="${esc(ibf)}" target="_blank" rel="noopener">Open InBody sheet</a></p>` : ""}</div>` : ""}
+    <div class="fsec"><h3>Posture</h3>
+      <div class="post">
+        <div class="map">${bodyMap(p)}${bodyLegend}<div class="score"><b>${postureScore(p)}</b><span>Posture score / 100</span></div></div>
+        <div>${found.length ? `<ul class="flist">${found.map(it => `<li><b>${esc(it.n)}</b><span>${SEV[sevOf(p, it.k)]}${p[it.k]?.side ? " · " + (p[it.k].side === "R" ? "Right" : "Left") : ""}</span></li>`).join("")}</ul>` : `<p class="note">No posture issues found.</p>`}
+          ${patternsHtml(p)}${d.pnotes ? `<p class="note">${esc(d.pnotes)}</p>` : ""}</div>
+      </div>
+      ${ph.length ? `<div class="photos">${ph.map(([k, l]) => `<div class="upl"><a class="uplbox" href="${esc(blob(d.photos[k]))}" data-img="${esc(d.photos[k])}" target="_blank" rel="noopener">${img(d.photos[k], l + " photo")}</a></div>`).join("")}</div>` : ""}
+    </div>
+    ${d.notes ? `<div class="fsec"><h3>Coach notes</h3><p class="note">${esc(d.notes)}</p></div>` : ""}
+  </div>`;
+}
+function portalView() {
+  if (!S.portal) return `<section class="block"><div class="wrap"><form id="portalform" class="authcard" novalidate>
+    <div class="eyebrow">Clients of Ahmed</div><h1>Your program</h1>
+    <p class="meta">Enter the phone number you gave Ahmed and your 6-digit PIN to see your workouts, assessments, progress and sessions.</p>
+    <div class="field"><label for="p-phone">Phone number</label><input id="p-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="05x xxx xxxx" required></div>
+    <div class="field"><label for="p-pin">PIN</label><input id="p-pin" name="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 digits" required></div>
+    <label class="check"><input id="p-rem" type="checkbox" name="remember" checked> Keep me signed in on this device</label>
+    <p class="err" id="perr"></p>
+    <button class="btn primary" type="submit">Open my program</button>
+    <p class="meta small">Don't have a PIN? Ask Ahmed for one at your next session.</p>
+  </form></div></section>`;
+  const c = Object.values(S.clients)[0] || {};
+  const t = ui.ptab || "package";
+  const TABS_P = [["package", "My sessions"], ["program", "My program"], ["assess", "Assessments"], ["progress", "Progress"]];
+  let body;
+  if (t === "package") { const ps = clientPkgs(c.id); body = ps.length ? `<div class="plist">${ps.map(b => pkgCard(b, false)).join("")}</div>` : `<div class="empty"><b>No package yet</b>Your sessions will show here once Ahmed adds your package.</div>`; }
+  else if (t === "program") { const ws = Object.values(S.workouts).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)); body = ws.length ? ws.map(p => `<article class="pcardw"><div class="pwhead"><div><h3>${esc(p.name || "Program")}</h3>${p.goal ? `<div class="meta">${esc(p.goal)}</div>` : ""}</div></div>${progRead(p)}</article>`).join("") : `<div class="empty"><b>No program yet</b>Ahmed will add your workout program here.</div>`; }
+  else if (t === "assess") { const st = ui.pst || (STAGES.slice().reverse().find(x => aDoc(c.id, x[0])) || STAGES[0])[0]; body = `<div class="chips">${STAGES.map(x => `<button class="chip" data-act="pst" data-t="${x[0]}" aria-pressed="${x[0] === st}">${esc(x[1])}</button>`).join("")}</div>${assessmentRead(c, st)}`; }
+  else body = progressView(c);
+  const co = S.portal.coach || {};
+  return `<section><div class="wrap">
+    <div class="profile">
+      <div class="av lg">${c.photoId ? img(c.photoId, c.name) : esc(initials(c.name))}</div>
+      <div class="pname"><div class="eyebrow">Welcome back</div><h1>${esc(c.name)}</h1>${c.goal ? `<div class="meta">Goal: ${esc(c.goal)}</div>` : ""}</div>
+      <div class="row">${co.phone && waNum(co.phone) ? `<a class="btn wa" href="https://wa.me/${esc(waNum(co.phone))}" target="_blank" rel="noopener">Message Ahmed</a>` : ""}<button class="btn" data-act="portal-out">Log out</button></div>
+    </div>
+    <div class="tabs" role="tablist">${TABS_P.map(([k, l]) => `<button role="tab" aria-selected="${k === t}" data-act="ptab" data-t="${k}">${l}</button>`).join("")}</div>
+    <div class="tabbody">${body}</div>
+  </div></section>`;
+}
+
+function render() {
+  let view = (location.hash || "#home").slice(1) || "home";
+  if (MODE === "site") { if (view !== "me") view = "home"; }
+  else if (!S.admin) view = "login";
+  const app = document.getElementById("app");
+  const keep = {}; app.querySelectorAll("form[id] input[id]").forEach(i => { keep[i.id] = i.type === "checkbox" ? i.checked : i.value; });
+  const keepFocus = document.activeElement?.closest?.("#app form[id]") ? document.activeElement.id : null;
+  const q = document.getElementById("csearch")?.value || "";
+  const focusSearch = document.activeElement?.id === "csearch";
+  const ae = document.activeElement, fk = ae && ae.dataset && ae.dataset.b ? [ae.closest("[data-draft]")?.dataset.draft, ae.dataset.b, ae.selectionStart, ae.selectionEnd] : null;
+  let html;
+  if (view === "login") html = loginView();
+  else if (view === "me") html = portalView();
+  else if (view === "clients") html = clientsView();
+  else if (view === "bookings") html = bookingsView();
+  else if (view === "templates") html = programsView();
+  else if (view.startsWith("client-")) html = clientView(view.slice(7));
+  else html = homeView();
+  app.innerHTML = statusNote() + html;
+  document.getElementById("nav").innerHTML = navHtml(view);
+  for (const [k, v] of Object.entries(keep)) { const el = document.getElementById(k); if (el && el.closest("form[id]")) { if (el.type === "checkbox") el.checked = v; else el.value = v; } }
+  if (keepFocus) document.getElementById(keepFocus)?.focus();
+  const s = document.getElementById("csearch");
+  if (s) { s.value = q; filterClients(q); if (focusSearch) s.focus(); }
+  if (fk && fk[0]) { const el = document.querySelector(`[data-draft="${CSS.escape(fk[0])}"] [data-b="${CSS.escape(fk[1])}"]`); if (el) { el.focus(); try { if (fk[2] != null) el.setSelectionRange(fk[2], fk[3]); } catch {} } }
+}
+function filterClients(q) {
+  q = q.trim().toLowerCase();
+  document.querySelectorAll("#cgrid .ccard").forEach(el => { el.hidden = q && !el.dataset.q.includes(q); });
+}
+
+/* ---------- actions ---------- */
+function editSite() {
+  const s = site();
+  openModal({
+    title: "Edit profile",
+    body: field("name", "Name", s.name) + field("title", "Title line", s.title) + field("bio", "About", s.bio, "textarea")
+      + `<div class="two">${field("years", "Years coaching", s.years, "text", 'placeholder="e.g. 6+"')}${field("clientsCount", "Clients trained", s.clientsCount, "text", 'placeholder="e.g. 150+"')}</div>`
+      + field("specialties", "Specialties (comma separated)", s.specialties)
+      + field("phone", "Phone / WhatsApp (with country code)", s.phone, "tel", 'placeholder="e.g. +966 5x xxx xxxx"'),
+    onSubmit: async fd => {
+      const d = { ...site() };
+      for (const k of ["name", "title", "bio", "years", "clientsCount", "specialties", "phone", "instagram"]) d[k] = String(fd.get(k) || "").trim();
+      if (!d.name) throw new Error("Add a name.");
+      await S.db.doc("site/home").set(d); toast("Profile saved");
+    }
+  });
+}
+function pickFile() {
+  return new Promise(res => {
+    const p = document.getElementById("filepick"); p.value = "";
+    p.onchange = () => res(p.files[0] || null); p.click();
+  });
+}
+async function changeSitePhoto() {
+  const f = await pickFile(); if (!f) return;
+  toast("Uploading photo…");
+  try { const id = await uploadImage(f); await S.db.doc("site/home").set({ ...site(), photoId: id }); toast("Photo updated"); }
+  catch (x) { toast(x?.message || "Upload failed. Try a smaller photo."); }
+}
+async function addTransPhotos() {
+  const files = await pickFiles(); if (!files.length) return;
+  try { const base = Date.now(); await uploadMany(files, (id, n) => S.db.doc("transformations/" + newId("t")).set({ photoId: id, name: "", age: "", duration: "", caption: "", createdAt: base + n })); }
+  catch (x) { toast(x?.message || "Upload failed. Try smaller photos."); }
+}
+function viewTrans(id) {
+  const t = S.transformations[id]; if (!t) return;
+  const root = document.getElementById("modal-root");
+  const meta = [t.age && "Age " + t.age, t.duration].filter(Boolean).join(" · ");
+  const src = blob(t.photoId || t.afterId);
+  root.innerHTML = `<div class="scrim" data-close><div class="lightbox" role="dialog" aria-label="Transformation">
+    <button class="lbclose" data-close aria-label="Close">×</button>
+    <div class="lbimg">${img(t.photoId || t.afterId, t.name || "Transformation")}</div>
+    <div class="lbtext">${S.admin ? `<form id="tform" class="tform" novalidate>
+        <div class="field"><label for="t-name">Who is it</label><input id="t-name" name="name" value="${esc(t.name || "")}" placeholder="e.g. Mohamed K."></div>
+        <div class="two"><div class="field"><label for="t-age">Age</label><input id="t-age" name="age" type="number" min="10" max="100" value="${esc(t.age || "")}"></div>
+        <div class="field"><label for="t-dur">How long it took</label><input id="t-dur" name="duration" value="${esc(t.duration || "")}" placeholder="e.g. 12 weeks"></div></div>
+        <div class="field"><label for="t-cap">Note</label><input id="t-cap" name="caption" value="${esc(t.caption || "")}" placeholder="Optional"></div>
+        <div class="row"><button class="btn primary" type="submit">Save details</button><button class="btn" type="button" data-act="t-dl" data-id="${esc(id)}">Download</button><button class="btn danger" type="button" data-act="t-del" data-id="${esc(id)}">Delete</button></div>
+      </form>`
+      : `<h3>${esc(t.name || "Client transformation")}</h3>${meta ? `<div class="lbmeta">${esc(meta)}</div>` : ""}${t.caption ? `<p>${esc(t.caption)}</p>` : ""}`}</div>
+  </div></div>`;
+  root.querySelector(".scrim").addEventListener("click", e => { if (e.target.hasAttribute("data-close")) root.innerHTML = ""; });
+  const f = root.querySelector("#tform");
+  if (f) f.onsubmit = async e => {
+    e.preventDefault(); const fd = new FormData(f);
+    const d = { ...t }; delete d.id;
+    for (const k of ["name", "age", "duration", "caption"]) d[k] = String(fd.get(k) || "").trim();
+    try { await S.db.doc("transformations/" + id).set(d); toast("Details saved"); root.innerHTML = ""; } catch (x) { toast(x?.message || "Couldn't save."); }
+  };
+}
+function editClient(id) {
+  const c = id ? S.clients[id] : {};
+  openModal({
+    title: id ? "Edit client" : "Add client",
+    body: field("name", "Full name", c.name, "text", "required")
+      + `<div class="two">${field("phone", "Phone", c.phone, "tel")}${field("email", "Email", c.email, "email")}</div>`
+      + `<div class="two">${field("age", "Age", c.age, "number", 'min="10" max="100"')}${field("goal", "Goal", c.goal, "text", 'placeholder="e.g. Fat loss"')}</div>`
+      + field("pin", "Client login PIN (6 digits)", c.pin || (id ? "" : randPin()), "text", 'inputmode="numeric" maxlength="6" autocomplete="off"')
+      + `<p class="meta" style="font-size:13px;color:var(--muted);margin-top:-6px">The client opens the website, taps Client login and enters this phone number and PIN to see their own program and progress. Leave the PIN empty to turn their login off.</p>`
+      + fileField("photo", c.photoId ? "Replace photo" : "Photo") + field("notes", "Notes (injuries, medical, preferences)", c.notes, "textarea") + (id ? `<p class="meta" style="font-size:13px;color:var(--muted)">Deleting a client also deletes their packages, assessments and programs.</p>` : ""),
+    submit: id ? "Save" : "Add client",
+    onSubmit: async fd => {
+      const name = String(fd.get("name") || "").trim();
+      if (!name) throw new Error("Add the client's name.");
+      const email = String(fd.get("email") || "").trim();
+      if (email && !/^\S+@\S+\.\S+$/.test(email)) throw new Error("That email doesn't look right.");
+      const phone = String(fd.get("phone") || "").trim(), pin = String(fd.get("pin") || "").replace(/\s/g, "");
+      if (pin && !/^\d{6}$/.test(pin)) throw new Error("The PIN must be exactly 6 digits.");
+      if (pin && phone9(phone).length < 8) throw new Error("Add the client's phone number so they can log in with the PIN.");
+      if (pin && Object.values(S.clients).some(o => o.id !== id && o.pin === pin && phone9(o.phone) === phone9(phone))) throw new Error("Another client already uses this phone and PIN. Pick a different PIN.");
+      const photoId = await maybeUpload(fd, "photo", c.photoId);
+      const cid = id || newId("c");
+      await S.db.doc("clients/" + cid).set({ name, phone, pin, portalToken: c.portalToken || "", portalHash: c.portalHash || "", email, age: String(fd.get("age") || "").trim(),
+        goal: String(fd.get("goal") || "").trim(), notes: String(fd.get("notes") || "").trim(), photoId, createdAt: c.createdAt || Date.now() });
+      toast(id ? "Client saved" : "Client added");
+      if (!id) location.hash = "#client-" + cid;
+    },
+    onDelete: id ? async () => {
+      if (c.portalToken) await S.db.doc("portal/" + c.portalToken).delete().catch(() => {});
+      for (const b of Object.values(S.bookings).filter(x => x.clientId === id)) await S.db.doc("bookings/" + b.id).delete();
+      for (const w of Object.values(S.workouts).filter(x => x.clientId === id)) await S.db.doc("workouts/" + w.id).delete();
+      for (const st of STAGES) if (aDoc(id, st[0])) await S.db.doc("assessments/" + id + "_" + st[0]).delete();
+      await S.db.doc("clients/" + id).delete(); toast("Client deleted"); location.hash = "#clients";
+    } : null
+  });
+}
+
+function confirmThen(btn, fn) {
+  if (btn.dataset.armed) { fn().catch(x => toast(x?.message || "Couldn't delete.")); return; }
+  btn.dataset.armed = "1"; const t = btn.textContent; btn.textContent = "Tap again to confirm";
+  setTimeout(() => { if (btn.isConnected) { delete btn.dataset.armed; btn.textContent = t; } }, 4000);
+}
+async function saveAssessment(btn) {
+  const key = btn.dataset.key, d = ui.drafts[key]; if (!d) return;
+  btn.disabled = true; btn.textContent = "Saving…";
+  try {
+    await S.db.doc("assessments/" + btn.dataset.client + "_" + btn.dataset.st).set({ ...d.data, clientId: btn.dataset.client, stage: btn.dataset.st, updatedAt: Date.now() });
+    d.dirty = false; toast("Assessment saved"); render();
+  } catch (x) { toast(x?.message || "Couldn't save. Try again."); btn.disabled = false; btn.textContent = "Save"; }
+}
+function editStructure(a, b) {
+  const d = ui.drafts[b.dataset.key]; if (!d) return;
+  const days = d.data.days = d.data.days || []; const i = +b.dataset.i, j = +b.dataset.j;
+  if (a === "add-day") days.push({ name: "Day " + (days.length + 1), ex: [{ n: "", s: "3", r: "10", rest: "60s", note: "" }] });
+  if (a === "rm-day") days.splice(i, 1);
+  if (a === "add-ex") days[i].ex.push({ n: "", s: "3", r: "10", rest: "60s", note: "" });
+  if (a === "rm-ex") days[i].ex.splice(j, 1);
+  if (a === "mv-ex") { const k = j + Number(b.dataset.dir), ex = days[i].ex; if (k >= 0 && k < ex.length) [ex[j], ex[k]] = [ex[k], ex[j]]; }
+  d.dirty = true; render();
+}
+async function saveProgram(btn) {
+  const key = btn.dataset.key, d = ui.drafts[key]; if (!d) return;
+  const isTpl = key.startsWith("tp:"), id = key.slice(3);
+  const data = { ...d.data, name: String(d.data.name || "").trim() || (isTpl ? "Template" : "Program"),
+    days: (d.data.days || []).map(day => ({ ...day, ex: (day.ex || []).filter(e => String(e.n || "").trim()) })) };
+  btn.disabled = true;
+  try {
+    const ref = S.db.doc((isTpl ? "templates/" : "workouts/") + id);
+    await ref.update({ name: data.name, goal: data.goal || "", days: data.days, updatedAt: Date.now() });
+    delete ui.drafts[key];
+    if (isTpl) ui.editTpl = null; else for (const c in ui.editProg) if (ui.editProg[c] === id) delete ui.editProg[c];
+    toast("Saved"); render();
+  } catch (x) { toast(x?.message || "Couldn't save."); btn.disabled = false; }
+}
+async function newProgram(b) {
+  const cid = b.dataset.client; let base = { name: "Custom program", goal: "", days: [{ name: "Day 1", ex: [{ n: "", s: "3", r: "10", rest: "60s", note: "" }] }] }, source = "";
+  if (b.dataset.tpl === "pick") { const tid = document.getElementById("tplpick").value; const t = allTemplates()[tid]; if (t) { base = clone({ name: t.name, goal: t.goal, days: t.days }); source = t.name; } }
+  const pid = newId("w");
+  try {
+    await S.db.doc("workouts/" + pid).set({ ...base, clientId: cid, source, createdAt: Date.now() });
+    ui.editProg[cid] = pid; render(); toast(source ? "Template applied. Adjust it below." : "Program created");
+  } catch (x) { toast(x?.message || "Couldn't create program."); }
+}
+function onBind(e) {
+  const el = e.target; if (!el.dataset || !el.dataset.b) return;
+  const box = el.closest("[data-draft]"); if (!box) return;
+  const d = ui.drafts[box.dataset.draft]; if (!d) return;
+  setPath(d.data, el.dataset.b, el.value); d.dirty = true;
+  box.querySelectorAll(".unsaved").forEach(u => u.hidden = false);
+  if (el.dataset.b.startsWith("posture.")) {
+    const p = d.data.posture || {};
+    const m = box.querySelector("#bodymap"); if (m) m.innerHTML = bodyMap(p);
+    const sc = box.querySelector("#pscore"); if (sc) sc.textContent = postureScore(p);
+    const pt = box.querySelector("#patterns"); if (pt) pt.innerHTML = patternsHtml(p);
+  }
+  if (el.dataset.b === "height" || el.dataset.b === "weight") { const o = box.querySelector("#bmi"); if (o) { const v = bmi(d.data); o.textContent = v ? fmt1(v) : "—"; } }
+}
+document.addEventListener("input", onBind);
+document.addEventListener("change", async e => {
+  const el = e.target; if (!el.matches || !el.matches("input[type=file][data-up]")) return;
+  const box = el.closest("[data-draft]"); const d = box && ui.drafts[box.dataset.draft]; const f = el.files[0];
+  if (!d || !f) return;
+  if (!S.assets) { toast("Uploads are only available to editors of this page."); return; }
+  toast("Uploading…");
+  try {
+    let id, type = f.type;
+    if (f.type === "application/pdf") id = (await S.assets.upload(f, { type: "application/pdf" })).id;
+    else { id = await uploadImage(f); type = "image/jpeg"; }
+    setPath(d.data, el.dataset.up, id);
+    if (el.dataset.up === "ib.file") setPath(d.data, "ib.fileType", type);
+    d.dirty = true; render(); toast("Uploaded. Remember to save.");
+  } catch (x) { toast(x?.message || "Upload failed. Try a smaller file."); }
+});
+let tip;
+document.addEventListener("pointerover", e => {
+  const t = e.target.closest && e.target.closest("[data-tip]");
+  if (!t) { if (tip) tip.hidden = true; return; }
+  if (!tip) { tip = document.createElement("div"); tip.id = "tip"; document.body.appendChild(tip); }
+  tip.textContent = t.dataset.tip; tip.hidden = false;
+  const r = t.getBoundingClientRect();
+  tip.style.left = Math.max(8, Math.min(innerWidth - tip.offsetWidth - 8, r.left + r.width / 2 - tip.offsetWidth / 2)) + "px";
+  tip.style.top = Math.max(8, r.top - tip.offsetHeight - 8) + "px";
+});
+document.addEventListener("scroll", () => { if (tip) tip.hidden = true; }, true);
+
+document.addEventListener("click", e => {
+  const b = e.target.closest("[data-act]"); if (!b) return;
+  const a = b.dataset.act, id = b.dataset.id;
+  if (a === "view-trans") { viewTrans(id); return; }
+  if (a === "goto") { document.getElementById(b.dataset.sec)?.scrollIntoView({ behavior: matchMedia("(prefers-reduced-motion: reduce)").matches ? "auto" : "smooth" }); return; }
+  if (a === "ptab") { ui.ptab = b.dataset.t; render(); return; }
+  if (a === "pst") { ui.pst = b.dataset.t; render(); return; }
+  if (a === "portal-out") { closePortal(); location.hash = "#me"; return; }
+  if (a === "sign-out") { firebase.auth().signOut(); return; }
+  if (a === "reset-pass") { resetPass(); return; }
+  if (a === "copy") { const v = b.dataset.v; try { navigator.clipboard.writeText(v).then(() => toast("Copied"), () => toast(v)); } catch { toast(v); } return; }
+  if (!S.db || !S.admin) { if (!S.db) toast("The database isn't connected yet."); return; }
+  if (a === "edit-site") editSite();
+  else if (a === "site-photo") changeSitePhoto();
+  else if (a === "manage-photos") photosPanel();
+  else if (a === "close-panel") document.getElementById("modal-root").innerHTML = "";
+  else if (a === "ph-up") pickFiles().then(files => files.length && uploadMany(files, async id => { await savePhotos(reelList().concat(id)); }).then(photosPanel)).catch(x => toast(x?.message || "Upload failed."));
+  else if (a === "ph-del") confirmThen(b, async () => { const l = reelList().slice(); l.splice(+b.dataset.i, 1); await savePhotos(l); toast("Photo deleted"); photosPanel(); });
+  else if (a === "ph-move") { const l = reelList().slice(), i = +b.dataset.i, k = i + Number(b.dataset.dir); [l[i], l[k]] = [l[k], l[i]]; savePhotos(l).then(photosPanel); }
+  else if (a === "ph-dl") downloadSrc(photoSrc(reelList()[+b.dataset.i]), `ahmed-photo-${+b.dataset.i + 1}.jpg`);
+  else if (a === "add-trans") addTransPhotos();
+  else if (a === "t-dl") downloadSrc(blob(S.transformations[id]?.photoId || S.transformations[id]?.afterId), `transformation-${(S.transformations[id]?.name || id).replace(/[^\w-]+/g, "-")}.jpg`);
+  else if (a === "t-del") confirmThen(b, async () => { await S.db.doc("transformations/" + id).delete(); document.getElementById("modal-root").innerHTML = ""; toast("Photo deleted"); });
+  else if (a === "add-client") editClient();
+  else if (a === "edit-client") editClient(id);
+  else if (a === "add-booking") editBooking(null, b.dataset.client || (Object.values(S.clients)[0] || {}).id);
+  else if (a === "edit-booking") editBooking(id);
+  else if (a === "log-session") writeLog(id, log => (log.push({ d: today(), t: Date.now() }), log), st => st.finished ? `Session ${st.done}/${st.total} logged. Package complete!` : `Session ${st.done}/${st.total} logged`);
+  else if (a === "tab") { ui.tab[b.dataset.client] = b.dataset.t; render(); }
+  else if (a === "discard") { delete ui.drafts[b.dataset.key]; render(); }
+  else if (a === "save-assess") saveAssessment(b);
+  else if (["add-day", "rm-day", "add-ex", "rm-ex", "mv-ex"].includes(a)) editStructure(a, b);
+  else if (a === "close-editor") { const k = b.dataset.key; delete ui.drafts[k]; if (k.startsWith("tp:")) ui.editTpl = null; else for (const c in ui.editProg) if ("wp:" + ui.editProg[c] === k) delete ui.editProg[c]; render(); }
+  else if (a === "save-prog") saveProgram(b);
+  else if (a === "new-prog") newProgram(b);
+  else if (a === "edit-prog") { ui.editProg[b.dataset.client] = id; render(); }
+  else if (a === "del-prog") confirmThen(b, async () => { await S.db.doc("workouts/" + id).delete(); toast("Program deleted"); });
+  else if (a === "prog-to-tpl") { const p = S.workouts[id]; if (p) S.db.doc("templates/" + newId("tp")).set({ name: p.name + " (template)", goal: p.goal || "", days: p.days || [], createdAt: Date.now() }).then(() => toast("Saved to Templates"), x => toast(x?.message || "Couldn't save")); }
+  else if (a === "new-tpl") { const tid = newId("tp"); S.db.doc("templates/" + tid).set({ name: "New template", goal: "", days: [{ name: "Day 1", ex: [{ n: "", s: "3", r: "10", rest: "60s", note: "" }] }], createdAt: Date.now() }).then(() => { ui.editTpl = tid; render(); }); }
+  else if (a === "dup-tpl") { const t = BUILTIN[id]; const tid = newId("tp"); S.db.doc("templates/" + tid).set({ ...clone(t), name: t.name + " (copy)", createdAt: Date.now() }).then(() => { ui.editTpl = tid; render(); toast("Copied. Edit it below."); }); }
+  else if (a === "edit-tpl") { ui.editTpl = id; render(); }
+  else if (a === "del-tpl") confirmThen(b, async () => { await S.db.doc("templates/" + id).delete(); toast("Template deleted"); });
+  else if (a === "rm-session") writeLog(id, log => log.filter(l => String(l.t) !== b.dataset.t), st => `Session removed. Now ${st.done}/${st.total}`);
+});
+document.addEventListener("input", e => {
+  if (e.target.matches("[data-ba]")) e.target.closest(".ba").style.setProperty("--p", e.target.value + "%");
+  if (e.target.id === "csearch") filterClients(e.target.value);
+});
+document.addEventListener("submit", e => {
+  if (e.target.id === "loginform") { e.preventDefault(); doLogin(e.target); }
+  else if (e.target.id === "portalform") { e.preventDefault(); doPortalLogin(e.target); }
+});
+window.addEventListener("hashchange", () => { render(); window.scrollTo(0, 0); });
+
+/* ---------- data ---------- */
+function subscribe() {
+  const timer = setTimeout(() => { S.slow = true; render(); }, 10000);
+  const seen = new Set();
+  const done = k => { seen.add(k); if (seen.size >= (S.admin ? 7 : 2)) { S.loaded = true; clearTimeout(timer); } };
+  const onErr = k => e => {
+    console.warn(k, e?.code);
+    if (MODE === "dashboard" && e?.code === "permission-denied" && k !== "site" && k !== "t") { if (!S.denied) { S.denied = true; store.set("am_denied", "1"); firebase.auth().signOut(); } return; }
+    done(k); render();
+  };
+  S.db.doc("site/home").onSnapshot(snap => { S.site = snap.exists ? snap.data() : {}; if (!snap.metadata.fromCache) done("site"); render(); }, onErr("site"));
+  S.db.collection("transformations").onSnapshot(snap => {
+    S.transformations = Object.fromEntries(snap.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
+    if (!snap.metadata.fromCache) done("t"); render();
+  }, onErr("t"));
+  if (S.admin) S.db.collection("clients").onSnapshot(snap => {
+    S.clients = Object.fromEntries(snap.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
+    if (!snap.metadata.fromCache) done("c"); render(); schedulePortalSync();
+  }, onErr("c"));
+  if (S.admin) S.db.collection("bookings").onSnapshot(snap => {
+    S.bookings = Object.fromEntries(snap.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
+    if (!snap.metadata.fromCache) done("b"); render(); schedulePortalSync();
+  }, onErr("b"));
+  if (S.admin) for (const [coll, k] of [["assessments", "assessments"], ["workouts", "workouts"], ["templates", "templates"]])
+    S.db.collection(coll).onSnapshot(snap => {
+      S[k] = Object.fromEntries(snap.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
+      if (!snap.metadata.fromCache) done(k); render(); schedulePortalSync();
+    }, onErr(k));
+}
+
+document.getElementById("yr").textContent = new Date().getFullYear();
+document.getElementById("exlist").innerHTML = EXERCISES.map(n => `<option value="${esc(n)}">`).join("");
+render();
+(async () => {
+  const cfg = window.FIREBASE_CONFIG;
+  if (!window.firebase || !cfg || !cfg.apiKey || /PASTE/i.test(cfg.apiKey)) { S.noConfig = true; S.authReady = true; render(); return; }
+  firebase.initializeApp(cfg);
+  S.db = firebase.firestore();
+  try { S.db.settings({ ignoreUndefinedProperties: true }); } catch {}
+  if (MODE === "site") {
+    subscribe(); render();
+    const tok = store.get("am_portal");
+    if (tok) await openPortal(tok, true);
+    return;
+  }
+  if (store.get("am_denied")) { S.denied = true; store.del("am_denied"); }
+  firebase.auth().onAuthStateChanged(u => {
+    S.authReady = true;
+    if (u && !S.admin) { S.admin = true; S.user = u; S.assets = { upload: (b, o) => storeFile(b, o?.type) }; subscribe(); }
+    else if (!u && S.admin) { location.reload(); return; }
+    render();
+  });
+})();
+})();

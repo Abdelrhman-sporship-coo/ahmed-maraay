@@ -1,0 +1,20 @@
+rules_version = '2';
+// Paste this into Firebase console → Firestore Database → Rules, then Publish.
+// Replace the emails with the coach accounts that may open the dashboard.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function isAdmin() {
+      return request.auth != null
+        && request.auth.token.email in ['COACH_EMAIL_1', 'COACH_EMAIL_2'];
+    }
+    // Public home page
+    match /site/{d} { allow read: if true; allow write: if isAdmin(); }
+    match /transformations/{d} { allow read: if true; allow write: if isAdmin(); }
+    // Photos and files: anyone can open one by its id, nobody but the coach can list or change them
+    match /images/{d} { allow get: if true; allow list, write: if isAdmin(); }
+    // Client logins: a client can open only the doc that matches their phone + PIN
+    match /portal/{d} { allow get: if true; allow list, write: if isAdmin(); }
+    // Everything else (clients, packages, assessments, workouts, templates) is coach-only
+    match /{coll}/{d} { allow read, write: if isAdmin(); }
+  }
+}
