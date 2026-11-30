@@ -1,16 +1,25 @@
-# Ahmed Maraay — website and coach dashboard
+# PT+ — coaching platform for personal trainers
 
-- `index.html` — public website. Anyone can view it. Clients tap **Client login** and enter their phone + 6-digit PIN to see their sessions, program, assessments and progress (read-only).
-- `dashboard.html` — coach dashboard (email + password). Clients, packages, assessments, workouts, templates, home page editing.
+One codebase, one Firebase project, a separate space for every trainer.
 
-Static files only, hosted on GitHub Pages. Data lives in Firebase (free Spark plan): Firestore for data and photos, Firebase Auth for the coach login.
+| Address | What it is |
+|---|---|
+| `/` (`index.html`) | PT+ home page |
+| `/<slug>` (`trainer.html`) | A trainer's public website + client login (phone + 6-digit PIN) |
+| `/dashboard` (`dashboard.html`) | Trainer dashboard. The trainer is found from `staff/{email}`. The PT+ owner can open any trainer with `?t=<slug>` |
+| `/admin` (`admin.html`, `js/admin.js`) | PT+ owner: all trainers, client counts, add, edit, pause, move the old data |
 
-## Setup
-1. Put the Firebase web config in `js/config.js`.
-2. Firebase console → Authentication → Sign-in method → enable Email/Password, then Users → Add user for each coach.
-3. Firestore → Rules → paste `firestore.rules` with the coach emails filled in → Publish.
+## Data
+- `trainers/{slug}`: `{name, status: "active"|"off", plan, createdAt}` (public).
+- `staff/{email}`: `{trainer: slug}` links a login email to a trainer.
+- Everything a trainer owns sits under `trainers/{slug}/…`: `site/home` (profile, colors, photos), `transformations`, `images`, `clients`, `bookings`, `assessments`, `workouts`, `templates`, `portal`.
+- `firestore.rules` keeps each trainer's data private to that trainer (email confirmed + linked in `staff`) and the PT+ owner.
 
-## How client logins work
-Each client with a phone and PIN gets a `portal/{token}` document, where token = SHA-256 of the phone's last 9 digits and the PIN. The dashboard keeps it in sync automatically. Rules allow reading one portal doc by its exact id, never listing them. Changing or clearing the PIN removes the old login.
+The data from before PT+ (top-level collections) stays as a read-only backup. `/admin` → "Move it to a trainer" copies it into `trainers/ahmed/` and adds the photos in `migrate/ahmed/`.
 
-Photos are compressed in the browser and stored as Firestore documents (`images/{id}`, under 1 MB each), so no paid Storage plan is needed.
+## Hosting
+Firebase Hosting site `ptplus` in project `ahmed-maraay` (`firebase.json`). `.github/workflows/deploy.yml` deploys on every push to `main`, using the repository secret `FIREBASE_SERVICE_ACCOUNT`.
+
+## Adding a trainer
+1. `/admin` → Add trainer (name, page address, login email, colors).
+2. Send them `ptplus.web.app/dashboard`. They tap "Create your password", confirm their email, and fill in their profile, colors and photos.

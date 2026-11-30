@@ -1,20 +1,47 @@
 rules_version = '2';
-// Paste this into Firebase console → Firestore Database → Rules, then Publish.
-// Add more coach emails to this list that may open the dashboard.
+// PT+ rules. Paste into Firebase console → Firestore Database → Rules, then Publish.
+// Each trainer's data lives under trainers/{slug}/… and only that trainer (and the PT+ owner) can touch it.
 service cloud.firestore {
   match /databases/{database}/documents {
-    function isAdmin() {
+    // The PT+ owner (super admin). Add more emails here to add more platform admins.
+    function isOwner() {
       return request.auth != null
         && request.auth.token.email in ['abdelrhmansporship@gmail.com'];
     }
-    // Public home page
-    match /site/{d} { allow read: if true; allow write: if isAdmin(); }
-    match /transformations/{d} { allow read: if true; allow write: if isAdmin(); }
-    // Photos and files: anyone can open one by its id, nobody but the coach can list or change them
-    match /images/{d} { allow get: if true; allow list, write: if isAdmin(); }
-    // Client logins: a client can open only the doc that matches their phone + PIN
-    match /portal/{d} { allow get: if true; allow list, write: if isAdmin(); }
-    // Everything else (clients, packages, assessments, workouts, templates) is coach-only
-    match /{coll}/{d} { allow read, write: if isAdmin(); }
+    function myEmail() { return request.auth.token.email.lower(); }
+    // A trainer: signed in, email confirmed, linked to this slug in staff/{email}, and not paused.
+    function isTrainer(t) {
+      return request.auth != null
+        && request.auth.token.email_verified == true
+        && exists(/databases/$(database)/documents/staff/$(myEmail()))
+        && get(/databases/$(database)/documents/staff/$(myEmail())).data.trainer == t
+        && get(/databases/$(database)/documents/trainers/$(t)).data.status == 'active';
+    }
+    function canEdit(t) { return isOwner() || isTrainer(t); }
+    function isLive(t) { return get(/databases/$(database)/documents/trainers/$(t)).data.status == 'active'; }
+
+    // Login email → trainer slug. A user can read only their own entry; only the owner can list or change.
+    match /staff/{email} {
+      allow get: if request.auth != null && (myEmail() == email || isOwner());
+      allow list, write: if isOwner();
+    }
+
+    match /trainers/{t} {
+      // Public: name and status, so the page can show "paused". Only the owner can add, pause or rename.
+      allow get: if true;
+      allow list, write: if isOwner();
+
+      // Public website of an active trainer
+      match /site/{d} { allow read: if isLive(t) || canEdit(t); allow write: if canEdit(t); }
+      match /transformations/{d} { allow read: if isLive(t) || canEdit(t); allow write: if canEdit(t); }
+      // Photos and client logins: open one by its exact id, never list them
+      match /images/{d} { allow get: if true; allow list, write: if canEdit(t); }
+      match /portal/{d} { allow get: if isLive(t); allow list, write: if canEdit(t); }
+      // Everything else (clients, packages, assessments, workouts, templates) is private to the trainer
+      match /{coll}/{d} { allow read, write: if canEdit(t); }
+    }
+
+    // Old single-trainer data from before PT+: kept as a read-only backup for the owner.
+    match /{coll}/{d} { allow read: if isOwner(); }
   }
 }

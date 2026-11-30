@@ -1,6 +1,15 @@
 (() => {
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const MODE = document.body.dataset.mode === "dashboard" ? "dashboard" : "site";
+/* PT+: every trainer lives under trainers/{slug}. The public page is /<slug> (or ?t=<slug>);
+   the dashboard finds the trainer from staff/{email}, and the platform owner can open any trainer with ?t=<slug>. */
+const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
+const urlSlug = () => {
+  const q = new URLSearchParams(location.search).get("t");
+  if (q && SLUG_RE.test(q.toLowerCase())) return q.toLowerCase();
+  const seg = decodeURIComponent(location.pathname.split("/").filter(Boolean)[0] || "").toLowerCase();
+  return SLUG_RE.test(seg) && !/\.html?$/.test(seg) && seg !== "dashboard" && seg !== "admin" ? seg : "";
+};
 const PIXEL = "data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7";
 const IMG = {}, IMG_WAIT = {};
 /* Images live in Firestore docs images/{id} as data URLs. blob() returns a ready object URL,
@@ -22,28 +31,67 @@ const store = {
   del: k => { try { localStorage.removeItem(k); } catch {} },
 };
 const phone9 = p => String(p || "").replace(/\D/g, "").slice(-9);
-const waNum = p => { let d = String(p || "").replace(/\D/g, ""); if (d.startsWith("00")) d = d.slice(2); if (/^05\d{8}$/.test(d)) d = "966" + d.slice(1); return d; };
+/* Turn any way people type a phone into the international digits wa.me needs.
+   Numbers without a country code get the trainer's country code (Edit profile → Country code, default 966). */
+function waNum(p, cc) {
+  const raw = String(p || "").trim(); let d = raw.replace(/\D/g, "");
+  cc = String(cc || site().cc || "966").replace(/\D/g, "") || "966";
+  if (!d) return "";
+  if (d.startsWith("00")) return fixZero(d.slice(2));
+  if (raw.startsWith("+")) return fixZero(d);
+  if (/^01[0125]\d{8}$/.test(d)) return "20" + d.slice(1);        // Egyptian mobile 01xxxxxxxxx
+  if (/^05\d{8}$/.test(d)) return "966" + d.slice(1);             // Saudi mobile 05xxxxxxxx
+  if (/^5\d{8}$/.test(d) && cc === "966") return "966" + d;       // Saudi mobile without the 0
+  if (d.startsWith(cc) && d.length >= 11) return fixZero(d);
+  if (d.length <= 11) return cc + d.replace(/^0+/, "");
+  return fixZero(d);
+}
+const fixZero = d => d.replace(/^(966|20|971|965|974|973|968|962)0/, "$1");   // +966 05… → 96605… is invalid on WhatsApp
 async function sha256(t) { const b = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(t)); return [...new Uint8Array(b)].map(x => x.toString(16).padStart(2, "0")).join(""); }
+const PKEY = () => "pt_portal_" + S.slug;
 const portalToken = (phone, pin) => sha256("am1:" + phone9(phone) + ":" + pin);
 const stable = v => Array.isArray(v) ? "[" + v.map(stable).join(",") + "]"
   : v && typeof v === "object" ? "{" + Object.keys(v).sort().filter(k => v[k] !== undefined).map(k => JSON.stringify(k) + ":" + stable(v[k])).join(",") + "}"
   : JSON.stringify(v ?? null);
 const randPin = () => String(100000 + (crypto.getRandomValues(new Uint32Array(1))[0] % 900000));
-const siteUrl = () => location.origin + location.pathname.replace(/[^/]*$/, "");
+const siteUrl = () => location.origin + "/" + (S.slug || "");
 const newId = p => p + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
 const initials = n => String(n || "?").trim().split(/\s+/).slice(0, 2).map(w => w[0] || "").join("").toUpperCase();
 
-const S = { db: null, assets: null, admin: false, portal: null, authReady: false, denied: false, noConfig: false, site: {}, clients: {}, bookings: {}, assessments: {}, workouts: {}, templates: {}, transformations: {}, loaded: false, slow: false };
+const S = { slug: "", trainer: null, fs: null, user: null, needVerify: false, noTrainer: false, isOwner: false, db: null, assets: null, admin: false, portal: null, authReady: false, denied: false, noConfig: false, site: {}, clients: {}, bookings: {}, assessments: {}, workouts: {}, templates: {}, transformations: {}, loaded: false, slow: false };
 
 const DEFAULT_SITE = {
-  name: "Ahmed Maraay",
-  title: "Personal Trainer · Fitness Time",
-  bio: "Certified personal trainer helping men and women build strength, lose fat and move without pain. Every program starts with a full posture and body assessment, and every result is measured.",
+  name: "",
+  title: "Personal Trainer",
+  gym: "",
+  bio: "Personal trainer helping people build strength, lose fat and move without pain. Every program starts with a full posture and body assessment, and every result is measured.",
   years: "", clientsCount: "",
   specialties: "Fat loss, Muscle building, Posture correction, Strength training",
-  phone: "", instagram: "", photoId: ""
+  phone: "", cc: "966", instagram: "", photoId: "",
+  accent: "#2F6BFF", second: "#E8EEF9", look: "dark"
 };
-const site = () => ({ ...DEFAULT_SITE, ...S.site });
+const site = () => { const s = { ...DEFAULT_SITE, ...S.site }; if (!s.name) s.name = S.trainer?.name || "Your Name"; return s; };
+const coach = () => String(site().name).trim().split(/\s+/)[0] || "your coach";
+
+/* ---------- theme (each trainer picks colors and light/dark) ---------- */
+const hexOk = h => /^#[0-9a-f]{6}$/i.test(h || "");
+const lum = h => { const n = parseInt(h.slice(1), 16), c = [n >> 16, (n >> 8) & 255, n & 255].map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; };
+const inkOn = h => lum(h) > .35 ? "#111111" : "#FFFFFF";
+function applyTheme() {
+  const s = site(), r = document.documentElement.style, a = hexOk(s.accent) ? s.accent : DEFAULT_SITE.accent, c = hexOk(s.second) ? s.second : DEFAULT_SITE.second;
+  r.setProperty("--accent", a); r.setProperty("--hot", a); r.setProperty("--accent-ink", inkOn(a));
+  r.setProperty("--cream", c); r.setProperty("--cream-ink", inkOn(c) === "#111111" ? "#2A2118" : "#FFFFFF");
+  if (s.look === "light" || s.look === "dark") document.documentElement.dataset.theme = s.look; else delete document.documentElement.dataset.theme;
+  if (document.documentElement.dataset.theme !== "light") r.setProperty("--eyebrow", c); else r.removeProperty("--eyebrow");
+  const ini = initials(s.name);
+  document.querySelectorAll(".brand .mono").forEach(el => { el.textContent = ini; });
+  document.querySelectorAll(".brand b").forEach(el => { el.textContent = s.name; });
+  document.querySelectorAll(".brand small[data-sub]").forEach(el => { el.textContent = el.dataset.sub === "gym" && s.gym ? s.title + " · " + s.gym : s.title; });
+  const yr = document.getElementById("cname"); if (yr) yr.textContent = s.name;
+  document.title = MODE === "dashboard" ? s.name + " · Dashboard" : s.name + " · " + s.title;
+  const icon = document.querySelector("link[rel=icon]");
+  if (icon) icon.href = "data:image/svg+xml," + encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" rx="14" fill="${a}"/><text x="32" y="42" font-family="Arial,sans-serif" font-weight="900" font-size="28" text-anchor="middle" fill="${inkOn(a)}">${esc(ini)}</text></svg>`);
+}
 
 /* ---------- toast ---------- */
 let toastT;
@@ -140,12 +188,12 @@ function navHtml(view) {
   if (MODE === "site") return [["home", "Home"], ["me", S.portal ? "My program" : "Client login"]].map(link).join("");
   if (!S.admin) return "";
   return [["home", "Home"], ["clients", "Clients"], ["bookings", "Packages"], ["templates", "Templates"]].map(link).join("")
-    + `<a href="./" target="_blank" rel="noopener">Public site ↗</a><button class="btn small" data-act="sign-out">Sign out</button>`;
+    + `<a href="${esc(siteUrl())}" target="_blank" rel="noopener">My website ↗</a>${S.isOwner ? `<a href="/admin">PT+ admin</a>` : ""}<button class="btn small" data-act="sign-out">Sign out</button>`;
 }
 
-const DEFAULT_PHOTOS = ["static:1", "static:2", "static:3", "static:4"];
+const DEFAULT_PHOTOS = [];
 const reelList = () => Array.isArray(S.site.photos) ? S.site.photos.filter(Boolean) : DEFAULT_PHOTOS;
-const photoSrc = e => e.startsWith("static:") ? `img/ahmed-${e.slice(7)}.jpg` : blob(e);
+const photoSrc = e => blob(e);
 async function savePhotos(photos) { await S.db.doc("site/home").set({ ...site(), photos }); S.site = { ...S.site, photos }; render(); }
 async function pickFiles() {
   return new Promise(res => { const p = document.getElementById("filepick"); p.value = ""; p.multiple = true; p.onchange = () => { p.multiple = false; res([...p.files]); }; p.click(); });
@@ -200,12 +248,12 @@ function homeView() {
       ${S.admin ? `<div class="row" style="margin-top:18px"><button class="btn small" data-act="edit-site">Edit profile</button><button class="btn small cream" data-act="site-photo">Change photo</button></div>` : ""}
     </div>
     <div class="hero-photo"><div class="photo">
-      ${s.photoId ? img(s.photoId, s.name) : `<img src="img/hero.jpg" alt="${esc(s.name)}">`}
-      <span class="tag">Trainer at Fitness Time</span>
+      ${s.photoId ? img(s.photoId, s.name) : `<div class="ph"><span class="ph-ini">${esc(initials(s.name))}</span>${S.admin ? "<small>Tap Change photo to add yours</small>" : ""}</div>`}
+      ${s.gym ? `<span class="tag">Trainer at ${esc(s.gym)}</span>` : ""}
     </div></div>
   </div></section>
-  ${reelSrcs.length ? `<section class="reel" aria-label="Photos of Ahmed">
-    <div class="reel-track" style="--dur:${Math.max(16, reelSrcs.length * 9)}s">${reelSrcs.concat(reelSrcs).map((src, k) => `<img src="${esc(src)}" ${dimg(reelEnt[k % reelEnt.length])} alt="${k < reelSrcs.length ? "Ahmed Maraay, photo " + (k + 1) : ""}" ${k >= reelSrcs.length ? 'aria-hidden="true"' : ""} width="360" height="450" onerror="this.hidden=true">`).join("")}</div>
+  ${reelSrcs.length ? `<section class="reel" aria-label="Photos of ${esc(s.name)}">
+    <div class="reel-track" style="--dur:${Math.max(16, reelSrcs.length * 9)}s">${reelSrcs.concat(reelSrcs).map((src, k) => `<img src="${esc(src)}" ${dimg(reelEnt[k % reelEnt.length])} alt="${k < reelSrcs.length ? s.name + ", photo " + (k + 1) : ""}" ${k >= reelSrcs.length ? 'aria-hidden="true"' : ""} width="360" height="450" onerror="this.hidden=true">`).join("")}</div>
   </section>` : ""}
   ${S.admin ? `<div class="wrap reel-admin"><button class="btn small" data-act="manage-photos">Manage moving photos (${reelSrcs.length})</button></div>` : ""}
   ${specs.length ? `<section class="block"><div class="wrap">
@@ -229,11 +277,11 @@ function homeView() {
   </section>
   <section class="block" id="contact"><div class="wrap">
     <div class="contactband">
-      <div><h2>Ready to start?</h2><p>Message Ahmed to book your first assessment and train with him at Fitness Time.</p></div>
+      <div><h2>Ready to start?</h2><p>Message ${esc(coach())} to book your first assessment${s.gym ? " at " + esc(s.gym) : ""}.</p></div>
       <div class="clines">
-        ${s.phone ? `<div class="cline phone"><div><small>Call / WhatsApp</small><b>${esc(s.phone)}</b></div><div class="pacts2"><a class="btn" href="tel:${esc(String(s.phone).replace(/[^\d+]/g, ""))}">Call</a><a class="btn wa" href="https://wa.me/${esc(String(s.phone).replace(/\D/g, ""))}" target="_blank" rel="noopener">WhatsApp</a></div></div>` : ""}
-        ${MODE === "site" ? `<div class="cline"><div><small>Already training with Ahmed?</small><b>See your program and progress</b></div><div class="pacts2"><a class="btn" href="#me">Client login</a></div></div>` : ""}
-        ${!s.phone ? `<div class="cline"><div><small>Contact</small><b>${S.admin ? "Add a WhatsApp number in Edit profile" : "Ask for Ahmed at Fitness Time"}</b></div></div>` : ""}
+        ${s.phone ? `<div class="cline phone"><div><small>Call / WhatsApp</small><b>${esc(s.phone)}</b></div><div class="pacts2"><a class="btn" href="tel:${esc(String(s.phone).replace(/[^\d+]/g, ""))}">Call</a><a class="btn wa" href="https://wa.me/${esc(waNum(s.phone))}" target="_blank" rel="noopener">WhatsApp</a></div></div>` : ""}
+        ${MODE === "site" ? `<div class="cline"><div><small>Already training with ${esc(coach())}?</small><b>See your program and progress</b></div><div class="pacts2"><a class="btn" href="#me">Client login</a></div></div>` : ""}
+        ${!s.phone ? `<div class="cline"><div><small>Contact</small><b>${S.admin ? "Add a WhatsApp number in Edit profile" : "Ask for " + esc(coach()) + (s.gym ? " at " + esc(s.gym) : "")}</b></div></div>` : ""}
       </div>
     </div>
   </div></section>`;
@@ -769,16 +817,29 @@ function statusNote() {
 }
 
 /* ---------- coach login ---------- */
+function missingView() {
+  const off = S.noTrainer === "off";
+  return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">PT+</div><h1>${off ? "Not available" : "Page not found"}</h1>
+    <p class="meta">${off ? "This trainer's page is paused right now." : "There's no trainer at this address. Check the link you were sent."}</p></div></div></section>`;
+}
 function loginView() {
+  if (S.user && S.needVerify) return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">One last step</div><h1>Confirm your email</h1>
+    <p class="meta">We sent a link to <b>${esc(S.user.email)}</b>. Open it, then come back and tap the button below. Check spam if you don't see it.</p>
+    <div class="row" style="margin-top:14px"><button class="btn primary" data-act="verify-done">I confirmed it</button><button class="btn" data-act="verify-resend">Send again</button><button class="btn" data-act="sign-out">Sign out</button></div></div></div></section>`;
+  if (S.user && S.noTrainer) return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">PT+</div><h1>${S.noTrainer === "off" ? "Account paused" : "No dashboard yet"}</h1>
+    <p class="meta">${S.noTrainer === "off" ? "Your PT+ dashboard is paused. Contact PT+ to turn it back on." : `<b>${esc(S.user.email)}</b> isn't linked to a trainer on PT+ yet. Ask PT+ to add you with this exact email.`}</p>
+    <div class="row" style="margin-top:14px"><button class="btn" data-act="sign-out">Sign out</button></div></div></div></section>`;
   if (S.noConfig) return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">Coach dashboard</div><h1>Almost ready</h1><p class="note">The database isn't connected yet. Paste the Firebase settings into js/config.js and reload.</p></div></div></section>`;
   if (!S.authReady) return `<section class="block"><div class="wrap"><div class="authcard"><p class="meta">Loading…</p></div></div></section>`;
   return `<section class="block"><div class="wrap"><form id="loginform" class="authcard" novalidate>
-    <div class="eyebrow">Coach dashboard</div><h1>Sign in</h1>
-    ${S.denied ? `<p class="err">This account doesn't have access to the dashboard.</p>` : ""}
+    <div class="eyebrow">PT+ trainer dashboard</div><h1>${ui.signup ? "Create your password" : "Sign in"}</h1>
+    ${S.denied ? `<p class="err">This account doesn't have access to this dashboard.</p>` : ""}
+    ${ui.signup ? `<p class="meta">Use the email PT+ added you with. You'll get an email to confirm it.</p>` : ""}
     <div class="field"><label for="l-email">Email</label><input id="l-email" name="email" type="email" autocomplete="username" required></div>
-    <div class="field"><label for="l-pass">Password</label><input id="l-pass" name="password" type="password" autocomplete="current-password" required></div>
+    <div class="field"><label for="l-pass">Password</label><input id="l-pass" name="password" type="password" autocomplete="${ui.signup ? "new-password" : "current-password"}" required></div>
     <p class="err" id="lerr"></p>
-    <div class="row"><button class="btn primary" type="submit">Sign in</button><button class="btn" type="button" data-act="reset-pass">Forgot password</button></div>
+    <div class="row"><button class="btn primary" type="submit">${ui.signup ? "Create account" : "Sign in"}</button>${ui.signup ? "" : `<button class="btn" type="button" data-act="reset-pass">Forgot password</button>`}</div>
+    <p class="meta small" style="margin-top:14px">${ui.signup ? `Already have a password? <a href="#" data-act="show-signup">Sign in</a>` : `First time here? <a href="#" data-act="show-signup">Create your password</a>`}</p>
   </form></div></section>`;
 }
 async function doLogin(f) {
@@ -786,10 +847,20 @@ async function doLogin(f) {
   const email = String(fd.get("email") || "").trim(), pass = String(fd.get("password") || "");
   if (!email || !pass) { err.textContent = "Enter your email and password."; return; }
   btn.disabled = true; btn.textContent = "Signing in…"; err.textContent = "";
-  try { S.denied = false; await firebase.auth().signInWithEmailAndPassword(email, pass); }
+  const label = btn.textContent;
+  try {
+    S.denied = false;
+    if (ui.signup) {
+      if (pass.length < 8) throw { code: "short" };
+      const cred = await firebase.auth().createUserWithEmailAndPassword(email, pass);
+      await cred.user.sendEmailVerification().catch(() => {});
+      ui.signup = false;
+    } else await firebase.auth().signInWithEmailAndPassword(email, pass);
+  }
   catch (x) {
-    err.textContent = /user-not-found|wrong-password|invalid-credential|invalid-login|invalid-email/.test(x?.code || "") ? "Wrong email or password." : x?.code === "auth/too-many-requests" ? "Too many tries. Wait a few minutes and try again." : "Couldn't sign in. Check your connection.";
-    btn.disabled = false; btn.textContent = "Sign in";
+    const c = x?.code || "";
+    err.textContent = c === "short" ? "Use at least 8 characters." : c === "auth/email-already-in-use" ? "This email already has a password. Sign in instead, or tap Forgot password." : c === "auth/weak-password" ? "Pick a stronger password." : /user-not-found|wrong-password|invalid-credential|invalid-login|invalid-email/.test(c) ? "Wrong email or password." : c === "auth/too-many-requests" ? "Too many tries. Wait a few minutes and try again." : "Couldn't sign in. Check your connection.";
+    btn.disabled = false; btn.textContent = label;
   }
 }
 async function resetPass() {
@@ -802,7 +873,7 @@ async function resetPass() {
 function loginBox(c) {
   const first = esc(String(c.name || "").split(" ")[0] || "the client");
   if (!c.pin || phone9(c.phone).length < 8) return `<div class="loginbox"><div><small>Client login</small><b>Off</b><span class="meta">Add ${first}'s phone and a 6-digit PIN in Edit client so they can see their program on the website.</span></div><button class="btn small" data-act="edit-client" data-id="${esc(c.id)}">Set up login</button></div>`;
-  const msg = `Hi ${String(c.name || "").split(" ")[0]}, this is Ahmed Maraay. You can follow your training program, assessments and package here:\n${siteUrl()}#me\nPhone: ${c.phone}\nPIN: ${c.pin}`;
+  const msg = `Hi ${String(c.name || "").split(" ")[0]}, this is ${site().name}. You can follow your training program, assessments and package here:\n${siteUrl()}#me\nPhone: ${c.phone}\nPIN: ${c.pin}`;
   const wa = waNum(c.phone);
   return `<div class="loginbox"><div><small>Client login</small><b>${esc(c.phone)} · PIN ${esc(c.pin)}</b><span class="meta">${c.portalToken ? "Live on the website." : "Publishing…"}</span></div>
     <div class="row">${wa ? `<a class="btn small wa" href="https://wa.me/${esc(wa)}?text=${encodeURIComponent(msg)}" target="_blank" rel="noopener">Send login on WhatsApp</a>` : ""}<button class="btn small" data-act="copy" data-v="${esc(msg)}">Copy</button></div></div>`;
@@ -811,7 +882,7 @@ function portalPayload(c) {
   const s = site();
   return {
     client: { id: c.id, name: c.name || "", goal: c.goal || "", age: c.age || "", photoId: c.photoId || "" },
-    coach: { name: s.name || "", phone: s.phone || "" },
+    coach: { name: s.name || "", phone: s.phone || "", cc: s.cc || "" },
     bookings: clientPkgs(c.id).map(b => ({ id: b.id, clientId: c.id, pkg: b.pkg || "", total: b.total || 0, start: b.start || "", expiry: b.expiry || "", log: b.log || [], createdAt: b.createdAt || 0 })),
     assessments: Object.fromEntries(STAGES.map(st => [st[0], aDoc(c.id, st[0])]).filter(x => x[1]).map(([k, d]) => { const { id, ...rest } = d; return [k, rest]; })),
     workouts: Object.values(S.workouts).filter(w => w.clientId === c.id).map(w => ({ id: w.id, clientId: c.id, name: w.name || "", goal: w.goal || "", days: w.days || [], createdAt: w.createdAt || 0 })),
@@ -847,8 +918,8 @@ function openPortal(tok, silent) {
     let first = true;
     portalUnsub = S.db.doc("portal/" + tok).onSnapshot(snap => {
       if (!snap.exists) {
-        if (first) { first = false; portalUnsub(); portalUnsub = null; if (silent) store.del("am_portal"); resolve(false); return; }
-        closePortal(); toast("Your login changed. Ask Ahmed for your new PIN."); return;
+        if (first) { first = false; portalUnsub(); portalUnsub = null; if (silent) store.del(PKEY()); resolve(false); return; }
+        closePortal(); toast("Your login changed. Ask " + coach() + " for your new PIN."); return;
       }
       const p = snap.data(), c = p.client || {};
       S.portal = { tok, coach: p.coach || {}, updatedAt: p.updatedAt };
@@ -863,7 +934,7 @@ function openPortal(tok, silent) {
 }
 function closePortal() {
   if (portalUnsub) { portalUnsub(); portalUnsub = null; }
-  store.del("am_portal"); S.portal = null; S.clients = {}; S.bookings = {}; S.assessments = {}; S.workouts = {}; ui.ptab = null;
+  store.del(PKEY()); S.portal = null; S.clients = {}; S.bookings = {}; S.assessments = {}; S.workouts = {}; ui.ptab = null;
   render();
 }
 let ptries = 0, plockUntil = 0;
@@ -873,23 +944,23 @@ async function doPortalLogin(f) {
   err.textContent = "";
   if (!S.db) { err.textContent = "Client login isn't available yet."; return; }
   if (Date.now() < plockUntil) { err.textContent = "Too many tries. Wait a minute and try again."; return; }
-  if (phone9(phone).length < 8) { err.textContent = "Enter the phone number you gave Ahmed."; return; }
+  if (phone9(phone).length < 8) { err.textContent = "Enter the phone number you gave " + coach() + "."; return; }
   if (!/^\d{6}$/.test(pin)) { err.textContent = "Your PIN is 6 digits."; return; }
   btn.disabled = true; btn.textContent = "Checking…";
   const ok = await openPortal(await portalToken(phone, pin));
   btn.disabled = false; btn.textContent = "Open my program";
   if (!ok) {
     if (++ptries >= 5) { ptries = 0; plockUntil = Date.now() + 60000; }
-    err.textContent = "No match for that phone and PIN. Check them, or message Ahmed for your PIN.";
+    err.textContent = "No match for that phone and PIN. Check them, or message " + coach() + " for your PIN.";
     return;
   }
   ptries = 0;
-  if (fd.get("remember")) store.set("am_portal", S.portal.tok); else store.del("am_portal");
+  if (fd.get("remember")) store.set(PKEY(), S.portal.tok); else store.del(PKEY());
   window.scrollTo(0, 0);
 }
 function assessmentRead(c, st) {
   const d = aDoc(c.id, st), name = STAGES.find(x => x[0] === st)[1];
-  if (!d) return `<div class="empty"><b>${esc(name)}: not done yet</b>Ahmed adds it after your session.</div>`;
+  if (!d) return `<div class="empty"><b>${esc(name)}: not done yet</b>${esc(coach())} adds it after your session.</div>`;
   const p = d.posture || {}, b = bmi(d);
   const kv = (l, v) => `<div><dt>${esc(l)}</dt><dd>${esc(v)}</dd></div>`;
   const body = [["Weight", d.weight && d.weight + " kg"], ["Height", d.height && d.height + " cm"], ["BMI", b && fmt1(b)]].filter(x => x[1]);
@@ -918,21 +989,21 @@ function assessmentRead(c, st) {
 }
 function portalView() {
   if (!S.portal) return `<section class="block"><div class="wrap"><form id="portalform" class="authcard" novalidate>
-    <div class="eyebrow">Clients of Ahmed</div><h1>Your program</h1>
-    <p class="meta">Enter the phone number you gave Ahmed and your 6-digit PIN to see your workouts, assessments, progress and sessions.</p>
+    <div class="eyebrow">Clients of ${esc(coach())}</div><h1>Your program</h1>
+    <p class="meta">Enter the phone number you gave ${esc(coach())} and your 6-digit PIN to see your workouts, assessments, progress and sessions.</p>
     <div class="field"><label for="p-phone">Phone number</label><input id="p-phone" name="phone" type="tel" inputmode="tel" autocomplete="tel" placeholder="05x xxx xxxx" required></div>
     <div class="field"><label for="p-pin">PIN</label><input id="p-pin" name="pin" type="password" inputmode="numeric" maxlength="6" autocomplete="one-time-code" placeholder="6 digits" required></div>
     <label class="check"><input id="p-rem" type="checkbox" name="remember" checked> Keep me signed in on this device</label>
     <p class="err" id="perr"></p>
     <button class="btn primary" type="submit">Open my program</button>
-    <p class="meta small">Don't have a PIN? Ask Ahmed for one at your next session.</p>
+    <p class="meta small">Don't have a PIN? Ask ${esc(coach())} for one at your next session.</p>
   </form></div></section>`;
   const c = Object.values(S.clients)[0] || {};
   const t = ui.ptab || "package";
   const TABS_P = [["package", "My sessions"], ["program", "My program"], ["assess", "Assessments"], ["progress", "Progress"]];
   let body;
-  if (t === "package") { const ps = clientPkgs(c.id); body = ps.length ? `<div class="plist">${ps.map(b => pkgCard(b, false)).join("")}</div>` : `<div class="empty"><b>No package yet</b>Your sessions will show here once Ahmed adds your package.</div>`; }
-  else if (t === "program") { const ws = Object.values(S.workouts).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)); body = ws.length ? ws.map(p => `<article class="pcardw"><div class="pwhead"><div><h3>${esc(p.name || "Program")}</h3>${p.goal ? `<div class="meta">${esc(p.goal)}</div>` : ""}</div></div>${progRead(p)}</article>`).join("") : `<div class="empty"><b>No program yet</b>Ahmed will add your workout program here.</div>`; }
+  if (t === "package") { const ps = clientPkgs(c.id); body = ps.length ? `<div class="plist">${ps.map(b => pkgCard(b, false)).join("")}</div>` : `<div class="empty"><b>No package yet</b>Your sessions will show here once ${esc(coach())} adds your package.</div>`; }
+  else if (t === "program") { const ws = Object.values(S.workouts).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)); body = ws.length ? ws.map(p => `<article class="pcardw"><div class="pwhead"><div><h3>${esc(p.name || "Program")}</h3>${p.goal ? `<div class="meta">${esc(p.goal)}</div>` : ""}</div></div>${progRead(p)}</article>`).join("") : `<div class="empty"><b>No program yet</b>${esc(coach())} will add your workout program here.</div>`; }
   else if (t === "assess") { const st = ui.pst || (STAGES.slice().reverse().find(x => aDoc(c.id, x[0])) || STAGES[0])[0]; body = `<div class="chips">${STAGES.map(x => `<button class="chip" data-act="pst" data-t="${x[0]}" aria-pressed="${x[0] === st}">${esc(x[1])}</button>`).join("")}</div>${assessmentRead(c, st)}`; }
   else body = progressView(c);
   const co = S.portal.coach || {};
@@ -940,7 +1011,7 @@ function portalView() {
     <div class="profile">
       <div class="av lg">${c.photoId ? img(c.photoId, c.name) : esc(initials(c.name))}</div>
       <div class="pname"><div class="eyebrow">Welcome back</div><h1>${esc(c.name)}</h1>${c.goal ? `<div class="meta">Goal: ${esc(c.goal)}</div>` : ""}</div>
-      <div class="row">${co.phone && waNum(co.phone) ? `<a class="btn wa" href="https://wa.me/${esc(waNum(co.phone))}" target="_blank" rel="noopener">Message Ahmed</a>` : ""}<button class="btn" data-act="portal-out">Log out</button></div>
+      <div class="row">${co.phone && waNum(co.phone, co.cc) ? `<a class="btn wa" href="https://wa.me/${esc(waNum(co.phone, co.cc))}" target="_blank" rel="noopener">Message ${esc(String(co.name || coach()).split(" ")[0])}</a>` : ""}<button class="btn" data-act="portal-out">Log out</button></div>
     </div>
     <div class="tabs" role="tablist">${TABS_P.map(([k, l]) => `<button role="tab" aria-selected="${k === t}" data-act="ptab" data-t="${k}">${l}</button>`).join("")}</div>
     <div class="tabbody">${body}</div>
@@ -948,8 +1019,9 @@ function portalView() {
 }
 
 function render() {
+  applyTheme();
   let view = (location.hash || "#home").slice(1) || "home";
-  if (MODE === "site") { if (view !== "me") view = "home"; }
+  if (MODE === "site") { if (S.noTrainer) view = "missing"; else if (view !== "me") view = "home"; }
   else if (!S.admin) view = "login";
   const app = document.getElementById("app");
   const keep = {}; app.querySelectorAll("form[id] input[id]").forEach(i => { keep[i.id] = i.type === "checkbox" ? i.checked : i.value; });
@@ -958,7 +1030,8 @@ function render() {
   const focusSearch = document.activeElement?.id === "csearch";
   const ae = document.activeElement, fk = ae && ae.dataset && ae.dataset.b ? [ae.closest("[data-draft]")?.dataset.draft, ae.dataset.b, ae.selectionStart, ae.selectionEnd] : null;
   let html;
-  if (view === "login") html = loginView();
+  if (view === "missing") html = missingView();
+  else if (view === "login") html = loginView();
   else if (view === "me") html = portalView();
   else if (view === "clients") html = clientsView();
   else if (view === "bookings") html = bookingsView();
@@ -979,6 +1052,7 @@ function filterClients(q) {
 }
 
 /* ---------- actions ---------- */
+const SWATCHES = [["#D6303A", "#F3E6CF", "Red and cream"], ["#2F6BFF", "#E8EEF9", "Blue"], ["#12A150", "#E3F4EA", "Green"], ["#F28C28", "#FFF1E0", "Orange"], ["#7C4DFF", "#EEE8FF", "Purple"], ["#E0B03A", "#1E1E22", "Gold"], ["#0EA5A4", "#E0F6F5", "Teal"], ["#EC4899", "#FDE8F3", "Pink"]];
 function editSite() {
   const s = site();
   openModal({
@@ -986,10 +1060,16 @@ function editSite() {
     body: field("name", "Name", s.name) + field("title", "Title line", s.title) + field("bio", "About", s.bio, "textarea")
       + `<div class="two">${field("years", "Years coaching", s.years, "text", 'placeholder="e.g. 6+"')}${field("clientsCount", "Clients trained", s.clientsCount, "text", 'placeholder="e.g. 150+"')}</div>`
       + field("specialties", "Specialties (comma separated)", s.specialties)
-      + field("phone", "Phone / WhatsApp (with country code)", s.phone, "tel", 'placeholder="e.g. +966 5x xxx xxxx"'),
+      + field("gym", "Gym or studio (optional)", s.gym, "text", 'placeholder="e.g. the gym you train at"')
+      + `<div class="two">${field("phone", "Phone / WhatsApp", s.phone, "tel", 'placeholder="e.g. +966 5x xxx xxxx"')}${field("cc", "Country code", s.cc, "text", 'inputmode="numeric" maxlength="4" placeholder="966"')}</div>`
+      + `<p class="meta" style="font-size:13px;color:var(--muted);margin-top:-6px">The country code is added to any phone typed without one, so WhatsApp buttons always work. Saudi Arabia 966, Egypt 20, UAE 971.</p>`
+      + `<h3 style="margin:18px 0 10px;font-size:15px">Colors</h3><div class="swatches">${SWATCHES.map(([a, c, n]) => `<button type="button" class="sw" data-act="pick-sw" data-a="${a}" data-c="${c}" title="${n}" aria-label="${n}" style="--a:${a};--c:${c}"></button>`).join("")}</div>`
+      + `<div class="two">${field("accent", "Main color", hexOk(s.accent) ? s.accent : DEFAULT_SITE.accent, "color")}${field("second", "Second color", hexOk(s.second) ? s.second : DEFAULT_SITE.second, "color")}</div>`
+      + `<div class="field"><label for="f-look">Background</label><select id="f-look" name="look">${[["dark", "Dark"], ["light", "Light"], ["auto", "Follow the visitor's phone"]].map(([v, l]) => `<option value="${v}" ${s.look === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>`,
     onSubmit: async fd => {
       const d = { ...site() };
-      for (const k of ["name", "title", "bio", "years", "clientsCount", "specialties", "phone", "instagram"]) d[k] = String(fd.get(k) || "").trim();
+      for (const k of ["name", "title", "gym", "bio", "years", "clientsCount", "specialties", "phone", "cc", "instagram", "accent", "second", "look"]) d[k] = String(fd.get(k) || "").trim();
+      d.cc = d.cc.replace(/\D/g, "") || "966";
       if (!d.name) throw new Error("Add a name.");
       await S.db.doc("site/home").set(d); toast("Profile saved");
     }
@@ -1173,6 +1253,10 @@ document.addEventListener("click", e => {
   if (a === "portal-out") { closePortal(); location.hash = "#me"; return; }
   if (a === "sign-out") { firebase.auth().signOut(); return; }
   if (a === "reset-pass") { resetPass(); return; }
+  if (a === "pick-sw") { const f = b.closest("form"); f.querySelector("[name=accent]").value = b.dataset.a; f.querySelector("[name=second]").value = b.dataset.c; return; }
+  if (a === "verify-resend") { S.user?.sendEmailVerification().then(() => toast("Email sent. Check your inbox and spam."), x => toast(x?.code === "auth/too-many-requests" ? "Wait a minute, then try again." : "Couldn't send the email.")); return; }
+  if (a === "verify-done") { checkVerified(b); return; }
+  if (a === "show-signup") { e.preventDefault(); ui.signup = !ui.signup; render(); return; }
   if (a === "copy") { const v = b.dataset.v; try { navigator.clipboard.writeText(v).then(() => toast("Copied"), () => toast(v)); } catch { toast(v); } return; }
   if (!S.db || !S.admin) { if (!S.db) toast("The database isn't connected yet."); return; }
   if (a === "edit-site") editSite();
@@ -1182,7 +1266,7 @@ document.addEventListener("click", e => {
   else if (a === "ph-up") pickFiles().then(files => files.length && uploadMany(files, async id => { await savePhotos(reelList().concat(id)); }).then(photosPanel)).catch(x => toast(x?.message || "Upload failed."));
   else if (a === "ph-del") confirmThen(b, async () => { const l = reelList().slice(); l.splice(+b.dataset.i, 1); await savePhotos(l); toast("Photo deleted"); photosPanel(); });
   else if (a === "ph-move") { const l = reelList().slice(), i = +b.dataset.i, k = i + Number(b.dataset.dir); [l[i], l[k]] = [l[k], l[i]]; savePhotos(l).then(photosPanel); }
-  else if (a === "ph-dl") downloadSrc(photoSrc(reelList()[+b.dataset.i]), `ahmed-photo-${+b.dataset.i + 1}.jpg`);
+  else if (a === "ph-dl") downloadSrc(photoSrc(reelList()[+b.dataset.i]), `photo-${+b.dataset.i + 1}.jpg`);
   else if (a === "add-trans") addTransPhotos();
   else if (a === "t-dl") downloadSrc(blob(S.transformations[id]?.photoId || S.transformations[id]?.afterId), `transformation-${(S.transformations[id]?.name || id).replace(/[^\w-]+/g, "-")}.jpg`);
   else if (a === "t-del") confirmThen(b, async () => { await S.db.doc("transformations/" + id).delete(); document.getElementById("modal-root").innerHTML = ""; toast("Photo deleted"); });
@@ -1218,6 +1302,42 @@ document.addEventListener("submit", e => {
 window.addEventListener("hashchange", () => { render(); window.scrollTo(0, 0); });
 
 /* ---------- data ---------- */
+// All reads and writes go through S.db, which points inside trainers/{slug}/ so trainers never see each other's data.
+function useTrainer(slug, data) {
+  const root = "trainers/" + slug + "/";
+  S.slug = slug; S.trainer = data || {};
+  S.db = { doc: p => S.fs.doc(root + p), collection: c => S.fs.collection(root + c) };
+}
+async function isPlatformOwner() {
+  try { await S.fs.collection("staff").limit(1).get(); return true; } catch { return false; }
+}
+async function enterDashboard(u) {
+  if (S.admin) return;
+  S.isOwner = await isPlatformOwner();
+  const email = String(u.email || "").toLowerCase();
+  let slug = S.isOwner ? urlSlug() : "";
+  if (!slug) {
+    const st = await S.fs.doc("staff/" + email).get().catch(() => null);
+    slug = st && st.exists ? st.data().trainer : "";
+  }
+  if (!slug) {
+    if (S.isOwner) { location.replace("/admin"); return; }
+    S.noTrainer = "missing"; render(); return;
+  }
+  if (!S.isOwner && !u.emailVerified) { S.needVerify = true; render(); return; }
+  const t = await S.fs.doc("trainers/" + slug).get().catch(() => null);
+  if (!t || !t.exists || (!S.isOwner && t.data().status !== "active")) { S.noTrainer = t && t.exists ? "off" : "missing"; render(); return; }
+  S.needVerify = false; S.noTrainer = false;
+  useTrainer(slug, t.data());
+  S.admin = true; S.assets = { upload: (b, o) => storeFile(b, o?.type) };
+  subscribe(); render();
+}
+async function checkVerified(btn) {
+  btn.disabled = true;
+  try { await S.user.reload(); const u = firebase.auth().currentUser; if (u.emailVerified) { await u.getIdToken(true); S.needVerify = false; await enterDashboard(u); } else toast("Not confirmed yet. Open the link in the email first."); }
+  catch { toast("Couldn't check. Try again."); }
+  btn.disabled = false;
+}
 function subscribe() {
   const timer = setTimeout(() => { S.slow = true; render(); }, 10000);
   const seen = new Set();
@@ -1254,20 +1374,24 @@ render();
   const cfg = window.FIREBASE_CONFIG;
   if (!window.firebase || !cfg || !cfg.apiKey || /PASTE/i.test(cfg.apiKey)) { S.noConfig = true; S.authReady = true; render(); return; }
   firebase.initializeApp(cfg);
-  S.db = firebase.firestore();
-  try { S.db.settings({ ignoreUndefinedProperties: true }); } catch {}
+  S.fs = firebase.firestore();
+  try { S.fs.settings({ ignoreUndefinedProperties: true }); } catch {}
   if (MODE === "site") {
+    S.slug = urlSlug();
+    if (!S.slug) { location.replace("/"); return; }
+    const t = await S.fs.doc("trainers/" + S.slug).get().catch(() => null);
+    if (!t || !t.exists || t.data().status !== "active") { S.noTrainer = t && t.exists ? "off" : "missing"; render(); return; }
+    useTrainer(S.slug, t.data());
     subscribe(); render();
-    const tok = store.get("am_portal");
+    const tok = store.get(PKEY());
     if (tok) await openPortal(tok, true);
     return;
   }
   if (store.get("am_denied")) { S.denied = true; store.del("am_denied"); }
-  firebase.auth().onAuthStateChanged(u => {
-    S.authReady = true;
-    if (u && !S.admin) { S.admin = true; S.user = u; S.assets = { upload: (b, o) => storeFile(b, o?.type) }; subscribe(); }
-    else if (!u && S.admin) { location.reload(); return; }
-    render();
+  firebase.auth().onAuthStateChanged(async u => {
+    if (!u) { if (S.admin) { location.reload(); return; } S.user = null; S.needVerify = false; S.noTrainer = false; S.authReady = true; render(); return; }
+    S.user = u; S.authReady = true;
+    await enterDashboard(u);
   });
 })();
 })();
