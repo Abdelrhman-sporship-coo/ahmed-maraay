@@ -588,7 +588,7 @@ function bodyMap(p) {
     ${Object.entries(marks).map(([k, s]) => { const [x, y] = k.split(","); return `<circle cx="${x}" cy="${y}" r="${4 + s}" fill="${col[s]}" stroke="var(--surface)" stroke-width="2"/>`; }).join("")}
   </svg>`;
 }
-const bodyLegend = `<div class="legend"><span><i style="background:var(--warn)"></i>Mild</span><span><i style="background:var(--serious)"></i>Moderate</span><span><i style="background:var(--crit)"></i>Severe</span></div>`;
+const bodyLegend = `<div class="legend"><span><i style="background:var(--warn)"></i>At risk</span><span><i style="background:var(--serious)"></i>Problem</span><span><i style="background:var(--crit)"></i>Serious problem</span></div>`;
 
 function fileThumb(d, path, label, accept) {
   const id = getPath(d.data, path);
