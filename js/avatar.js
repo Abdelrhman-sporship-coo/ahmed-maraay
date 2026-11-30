@@ -1,22 +1,24 @@
 /* PT+ 3D body avatar.
-   Builds a smooth, sculpted body from InBody numbers (height, weight, body fat,
-   segmental lean and fat per arm, leg and trunk) and shows it with Three.js.
-   The body is a signed distance field made of tapered capsules and ellipsoids,
-   blended with a smooth union and meshed with surface nets, so every number
-   changes the shape continuously (no fixed models, no morph targets).
+   A realistic human body (MakeHuman base mesh, rig, weights and targets, CC0 1.0) shaped by
+   InBody numbers: height, weight, body fat and segmental lean and fat per arm, leg and trunk.
+   One mesh serves both sexes: the man is the woman's mesh plus a "male" morph with his own bone layout.
+   Shape comes from morph targets (fat, belly, shoulders, bust, arms, waist, hips, thighs, calves).
 
-   Usage:  const v = await PTAvatar.mount(el, { sex: "m", height: 178, weight: 82, pbf: 18, seg: {...} });
+   Usage:  const v = await PTAvatar.mount(el, { sex: "m", height: 178, weight: 82, pbf: 18, seg: {...}, marks: [...] });
            v.update({ sex: "f" });  v.destroy();
-   seg = { ra, la, tr, rl, ll } each { lean, leanPct, fat, fatPct }  (ra = client's right arm) */
+   seg   = { ra, la, tr, rl, ll } each { lean, leanPct, fat, fatPct }  (ra = client's right arm)
+   marks = [{ r: "head"|"upper"|"lower"|"shoulders"|"pelvis"|"knees"|"feet", side: "L"|"R", s: 1..3, c: "#hex" }]
+           or [{ p: [x, y, z], ... }] in body units (feet at 0, top of head at 1, client's right = -x) */
 (function (root) {
   "use strict";
   const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js";
+  const BODY_URL = (() => { try { return new URL("realbody-data.js", document.currentScript.src).href; } catch (e) { return "/js/realbody-data.js"; } })();
   const SEGS = ["ra", "la", "tr", "rl", "ll"];
   const SEG_NAME = { ra: "Right arm", la: "Left arm", tr: "Trunk", rl: "Right leg", ll: "Left leg" };
-  // group ids used for colouring: 0 head/neck, 1 trunk, 2 right arm, 3 left arm, 4 right leg, 5 left leg
+  // colour slots in the shader: 0 head/neck, 1 trunk, 2 right arm, 3 left arm, 4 right leg, 5 left leg
   const GROUP_SEG = [null, "tr", "ra", "la", "rl", "ll"];
 
-  /* ---------- body model: numbers -> shape factors ---------- */
+  /* ---------- InBody numbers -> shape factors ---------- */
   // Typical segmental values for an adult of reference height (InBody "standard" ~100%).
   const REF = {
     m: { h: 1.75, lean: { arm: 3.3, tr: 26, leg: 9.6 }, fat: { arm: 0.8, tr: 7.5, leg: 2.3 }, pbf: 15 },
@@ -43,207 +45,262 @@
       let f = n(v.fatPct) != null ? n(v.fatPct) / 100 : n(v.fat) != null ? n(v.fat) / (R.fat[kind] * hs) : null;
       if (f == null) f = kind === "tr" ? gFat ** (sex === "m" ? 1.15 : 1) : kind === "leg" && sex === "f" ? gFat ** 1.1 : gFat;
       m = clamp(m, 0.6, 1.7); f = clamp(f, 0.25, 4.5);
-      const L = R.lean[kind] / 1.06, F = R.fat[kind] / 0.92;
-      out[s] = { m, f, g: clamp(Math.sqrt((m * L + f * F) / (L + F)), 0.75, 1.75) };
+      out[s] = { m, f };
     }
-    return { sex, h, f: out };
+    // overall softness: body fat % against the standard for the sex (0 = standard, 1 = obese, -1 = very lean)
+    let fat;
+    if (pbf != null) fat = (pbf - R.pbf) / (sex === "m" ? 12 : 13);
+    else if (w) fat = (w / ideal - 1) * 2.2;
+    else fat = 0;
+    return { sex, h, f: out, fat: clamp(fat, -1, 1.8), lean: clamp(gLean, 0.6, 1.6) };
   }
 
-  /* ---------- primitives ---------- */
-  // c: tapered capsule a->b radii r1,r2 ; e: ellipsoid centre c radii r ; k: blend radius ; g: colour group
-  function bodyParts(F) {
-    // Proportions in units of standing height (feet at 0, top of head at 1), from adult anthropometric averages.
-    const P = [], fe = F.sex === "f", A = F.f;
-    const cap = (a, b, r1, r2, g, k) => P.push({ t: 0, a, b, r1, r2, g, k });
-    const ell = (c, r, g, k) => P.push({ t: 1, c, r, g, k });
-    const mir = (fn) => { fn(-1, 2, "ra", 4, "rl"); fn(1, 3, "la", 5, "ll"); };   // client's right side is -x (front view, facing +z)
-    const T = A.tr;
-    const def = s => clamp(1.3 - 0.4 * A[s].f, 0.2, 1) * clamp((A[s].m - 0.7) * 1.7, 0.15, 1.5);   // visible muscle definition
-    const soft = s => 0.02 + 0.012 * clamp(A[s].f - 1, 0, 2.5);                                     // fatter = softer blends
-    const belly = clamp(T.f - 1, -0.6, 3.5), bp = Math.max(0, belly);
-
-    /* head, neck, shoulders slope */
-    const hs = fe ? 0.95 : 1;
-    ell([0, 0.946, -0.004], [0.043 * hs, 0.05 * hs, 0.052 * hs], 0, 0.02);                    // cranium
-    ell([0, 0.913, 0.012], [0.034 * hs, 0.041 * hs, 0.041 * hs], 0, 0.03);                    // face
-    ell([0, 0.884, 0.022 * hs], [0.017 * hs, 0.012, 0.016], 0, 0.022);                         // chin
-    ell([0, 0.918, 0.05 * hs], [0.0065, 0.013, 0.009], 0, 0.014);                              // nose
-    ell([0, 0.935, 0.041 * hs], [0.031 * hs, 0.01, 0.01], 0, 0.016);                           // brow
-    mir(sx => ell([sx * 0.043 * hs, 0.922, -0.002], [0.007, 0.015, 0.011], 0, 0.008));         // ears
-    if (fe) { ell([0, 0.952, -0.012], [0.046, 0.05, 0.054], 0, 0.012); ell([0, 0.935, -0.062], [0.022, 0.021, 0.02], 0, 0.02); }  // hair cap + bun
-    const neckR = (fe ? 0.029 : 0.034) * (0.92 + 0.08 * T.g) + 0.004 * bp;
-    cap([0, 0.81, -0.008], [0, 0.895, -0.004], neckR * 1.08, neckR * 0.94, 0, 0.026);
-    const acx = (fe ? 0.098 : 0.108) * (0.94 + 0.06 * Math.sqrt(T.m));                         // acromion (shoulder point)
-    mir(sx => cap([sx * 0.022, 0.846, -0.014], [sx * acx * 0.92, 0.812, -0.008], (fe ? 0.014 : 0.019) * (0.9 + 0.15 * T.m), 0.016, 1, 0.026));  // trapezius slope
-
-    /* trunk */
-    const cw = (fe ? 0.086 : 0.094) * (0.93 + 0.07 * Math.sqrt(T.m)) * (0.96 + 0.04 * T.g);
-    ell([0, 0.795, -0.008], [acx * 0.95, 0.028, 0.05], 1, 0.035);                                       // shoulder girdle
-    ell([0, 0.735, -0.004], [cw, 0.082, 0.064 * (0.95 + 0.07 * T.g)], 1, 0.04);                          // rib cage
-    const waistX = (fe ? 0.068 : 0.078) * (0.95 + 0.05 * T.m) + 0.011 * belly * (fe ? 0.75 : 1);
-    ell([0, 0.632, 0.004 + 0.006 * bp], [waistX, 0.075, 0.056 + 0.013 * belly * (fe ? 0.8 : 1.15)], 1, 0.05);   // abdomen
-    if (bp > 0.3) ell([0, 0.6, 0.028 + 0.009 * bp], [waistX * 0.85, 0.05, 0.036 + 0.01 * bp], 1, 0.05);          // lower belly
-    if (bp > 0.6) mir(sx => ell([sx * (waistX * 0.85), 0.615, -0.004], [0.03 + 0.008 * bp, 0.045, 0.045], 1, 0.04)); // love handles
-    const hipX = (fe ? 0.096 : 0.088) * (0.95 + 0.05 * A.rl.g) + 0.004 * bp;
-    ell([0, 0.53, -0.006], [hipX, 0.06, 0.064 + 0.004 * bp], 1, 0.045);                                 // pelvis
-    if (fe) mir(sx => ell([sx * 0.044, 0.725, 0.046 + 0.003 * bp], [0.038 + 0.003 * T.f, 0.036 + 0.003 * T.f, 0.03 + 0.005 * T.f], 1, 0.03));  // breasts
-    else mir(sx => ell([sx * 0.048, 0.748, 0.036 + 0.004 * def("tr")], [0.05, 0.032 + 0.004 * def("tr"), 0.02 + 0.009 * def("tr") + 0.004 * bp], 1, 0.03)); // pecs
-    if (def("tr") > 0.8 && T.f < 1.15) mir(sx => ell([sx * 0.026, 0.66, 0.05], [0.026, 0.055, 0.012], 1, 0.03));                          // abs
-    mir(sx => ell([sx * 0.06, 0.725, -0.03], [0.034 + 0.01 * def("tr") * (fe ? 0.5 : 1), 0.065, 0.03], 1, 0.04));                                        // lats
-    mir(sx => ell([sx * 0.044, 0.505, -0.03], [0.046 * (0.95 + 0.05 * A.rl.g), 0.06, 0.036 + 0.005 * clamp(A.rl.f - 1, 0, 3)], 1, 0.035));  // glutes
-
-    /* arms, relaxed A-pose */
-    mir((sx, g, s) => {
-      const a = A[s], k = soft(s), ag = a.g;
-      const S = [sx * acx, 0.8, -0.006], E = [sx * (acx + 0.036), 0.628, -0.014], W = [sx * (acx + 0.07), 0.488, 0.004];
-      ell([sx * (acx + 0.008), 0.785, -0.004], [(fe ? 0.022 : 0.026) * (0.85 + 0.2 * Math.sqrt(a.m)) * (0.95 + 0.06 * ag), 0.036, 0.03 * Math.sqrt(ag)], g, 0.028); // deltoid
-      cap(S, E, 0.029 * ag, 0.023 * ag, g, 0.028);                                                                  // upper arm
-      ell([sx * (acx + 0.02), 0.705, 0.008], [0.019 * ag, 0.045, 0.014 + 0.007 * def(s)], g, k);                    // biceps
-      ell([sx * (acx + 0.018), 0.712, -0.022], [0.02 * ag, 0.05, 0.016 + 0.005 * def(s)], g, k);                    // triceps
-      if (a.f > 1.4) ell([sx * (acx + 0.02), 0.7, -0.014], [0.024 * ag, 0.055, 0.024 * ag], g, 0.04);               // under-arm fat
-      cap(E, W, 0.024 * ag, 0.0155 * (0.85 + 0.15 * ag), g, 0.024);                                                 // forearm
-      ell([sx * (acx + 0.045), 0.6, 0.002], [0.019 * ag, 0.038, 0.018 + 0.004 * def(s)], g, k);                     // forearm muscle
-      const hx = acx + 0.08;
-      ell([sx * hx, 0.452, 0.008], [0.011, 0.03, 0.022], g, 0.014);                                                  // palm
-      cap([sx * (hx + 0.003), 0.432, 0.01], [sx * (hx + 0.008), 0.392, 0.012], 0.0105, 0.0075, g, 0.012);             // fingers
-      cap([sx * (hx - 0.004), 0.46, 0.024], [sx * (hx - 0.005), 0.432, 0.036], 0.007, 0.0055, g, 0.01);               // thumb
-    });
-
-    /* legs */
-    mir((sx, g0, s0, g, s) => {
-      const a = A[s], k = soft(s), lg = a.g;
-      const Hp = [sx * 0.05 * (fe ? 1.06 : 1), 0.5, -0.002], K = [sx * 0.058, 0.285, 0.004], An = [sx * 0.064, 0.046, -0.008];
-      cap(Hp, K, 0.05 * lg * (fe ? 1.04 : 1), 0.034 * (0.85 + 0.15 * lg), g, 0.04);                                   // thigh
-      ell([sx * 0.054, 0.4, 0.02], [0.034 * lg, 0.085, 0.028 + 0.01 * def(s)], g, k);                                     // quads
-      ell([sx * 0.07, 0.38, 0.002], [0.022 * lg, 0.07, 0.028], g, k);                                                   // outer quad
-      if (a.f > (fe ? 1.3 : 1.6)) ell([sx * hipX * 0.88, 0.48, -0.006], [0.026 * lg * Math.min(1.4, a.f / 1.3), 0.05, 0.04], g, 0.045);     // outer hip
-      ell([sx * 0.058, 0.29, 0.016], [0.016, 0.018, 0.012], g, 0.024);                                                 // knee
-      cap(K, An, 0.033 * (0.88 + 0.12 * lg), 0.019, g, 0.03);                                                         // shin
-      ell([sx * 0.061, 0.2, -0.014], [0.027 * lg, 0.058, 0.027 + 0.005 * def(s)], g, k);                                // calf
-      cap([sx * 0.064, 0.026, -0.016], [sx * 0.071, 0.012, 0.078], 0.022, 0.016, g, 0.02);                              // foot
-      ell([sx * 0.064, 0.02, -0.016], [0.019, 0.02, 0.024], g, 0.02);                                                   // heel
-    });
+  // shape factors -> part sizes for the body (1 = average)
+  function parts(F) {
+    const A = F.f, m = F.sex === "m", avg = (a, b) => (a + b) / 2;
+    const armM = avg(A.ra.m, A.la.m), armF = avg(A.ra.f, A.la.f), legM = avg(A.rl.m, A.ll.m), legF = avg(A.rl.f, A.ll.f);
+    // a segment's fat is judged against the body's overall fat, since overall softness already comes from F.fat
+    const rel = f => clamp(Math.log(f / Math.max(0.3, Math.exp(F.fat * 0.9))), -0.8, 0.8);
+    const P = {
+      arms: 1 + clamp((armM - 1) * 0.45, -0.15, 0.25) + rel(armF) * 0.12,
+      shoulders: (m ? 1.05 : 1) + clamp((A.tr.m - 1) * 0.35, -0.08, 0.14) + clamp((armM - 1) * 0.15, -0.04, 0.06),
+      thighs: 1 + clamp((legM - 1) * 0.45, -0.15, 0.22) + rel(legF) * 0.12,
+      calves: 1 + clamp((legM - 1) * 0.35, -0.12, 0.18) + rel(legF) * 0.06,
+      waist: 1 + rel(A.tr.f) * 0.14,
+      hips: 1 + rel(legF) * (m ? 0.05 : 0.09),
+      bust: m ? 1 : 1 + clamp(F.fat * 0.08, -0.08, 0.12),
+    };
+    for (const k in P) P[k] = clamp(P[k], 0.82, 1.4);
     return P;
   }
 
-  /* ---------- signed distance field ---------- */
-  function prep(P) {
-    let kmax = 0;
-    for (const p of P) {
-      if (p.t === 0) {
-        p.ba = [p.b[0] - p.a[0], p.b[1] - p.a[1], p.b[2] - p.a[2]];
-        p.l2 = p.ba[0] ** 2 + p.ba[1] ** 2 + p.ba[2] ** 2; p.rr = p.r1 - p.r2; p.a2 = p.l2 - p.rr * p.rr; p.il2 = 1 / p.l2;
-        const r = Math.max(p.r1, p.r2);
-        p.lo = [0, 1, 2].map(i => Math.min(p.a[i], p.b[i]) - r); p.hi = [0, 1, 2].map(i => Math.max(p.a[i], p.b[i]) + r);
-      } else { p.lo = p.c.map((c, i) => c - p.r[i]); p.hi = p.c.map((c, i) => c + p.r[i]); }
-      kmax = Math.max(kmax, p.k);
-    }
-    const m = 2 * kmax + 0.01;
-    for (const p of P) { p.lo = p.lo.map(v => v - m); p.hi = p.hi.map(v => v + m); p.m = m; }
-    return P;
-  }
-  function prim(p, x, y, z) {
-    if (x < p.lo[0] || y < p.lo[1] || z < p.lo[2] || x > p.hi[0] || y > p.hi[1] || z > p.hi[2]) {
-      // outside the (blend-padded) box: distance to the box is a safe lower bound and cannot affect the blend
-      const dx = Math.max(p.lo[0] - x, 0, x - p.hi[0]), dy = Math.max(p.lo[1] - y, 0, y - p.hi[1]), dz = Math.max(p.lo[2] - z, 0, z - p.hi[2]);
-      return Math.sqrt(dx * dx + dy * dy + dz * dz) + p.m;
-    }
-    if (p.t === 1) {
-      const qx = (x - p.c[0]) / p.r[0], qy = (y - p.c[1]) / p.r[1], qz = (z - p.c[2]) / p.r[2];
-      const k0 = Math.sqrt(qx * qx + qy * qy + qz * qz);
-      const k1 = Math.sqrt((qx / p.r[0]) ** 2 + (qy / p.r[1]) ** 2 + (qz / p.r[2]) ** 2);
-      return k1 > 1e-9 ? k0 * (k0 - 1) / k1 : -Math.min(...p.r);
-    }
-    // round cone (Inigo Quilez)
-    const pax = x - p.a[0], pay = y - p.a[1], paz = z - p.a[2], ba = p.ba;
-    const yy = pax * ba[0] + pay * ba[1] + paz * ba[2], zz = yy - p.l2;
-    const vx = pax * p.l2 - ba[0] * yy, vy = pay * p.l2 - ba[1] * yy, vz = paz * p.l2 - ba[2] * yy;
-    const x2 = vx * vx + vy * vy + vz * vz, y2 = yy * yy * p.l2, z2 = zz * zz * p.l2;
-    const k = Math.sign(p.rr) * p.rr * p.rr * x2;
-    if (Math.sign(zz) * p.a2 * z2 > k) return Math.sqrt(x2 + z2) * p.il2 - p.r2;
-    if (Math.sign(yy) * p.a2 * y2 < k) return Math.sqrt(x2 + y2) * p.il2 - p.r1;
-    return (Math.sqrt(x2 * p.a2 * p.il2) + yy * p.rr) * p.il2 - p.r1;
-  }
-  function sdf(P, x, y, z) {
-    let d = 1e9;
-    for (let i = 0; i < P.length; i++) {
-      const p = P[i], e = prim(p, x, y, z), k = p.k;
-      const h = Math.max(k - Math.abs(d - e), 0) / k;
-      d = Math.min(d, e) - h * h * k * 0.25;
-    }
-    return d;
-  }
-  function groupDist(P, x, y, z, out) {
-    out.fill(1e9);
-    for (const p of P) { const e = prim(p, x, y, z); if (e < out[p.g]) out[p.g] = e; }
-    return out;
-  }
+  /* ---------- body library (built once, after three.js and the mesh data load) ---------- */
+  let THREE_P = null, LIB_P = null;
+  const loadThree = () => THREE_P || (THREE_P = import(root.PT_THREE_URL || THREE_URL));
+  const loadLib = () => LIB_P || (LIB_P = Promise.all([loadThree(), import(root.PT_BODY_URL || BODY_URL)])
+    .then(([T, D]) => makeLib(T, D.META, D.BIN)).catch(e => { LIB_P = null; throw e; }));
 
-  /* ---------- surface nets mesher ---------- */
-  function mesh(P, step) {
-    const x0 = -0.32, y0 = -0.012, z0 = -0.15, nx = Math.ceil(0.64 / step) + 1, ny = Math.ceil(1.03 / step) + 1, nz = Math.ceil(0.32 / step) + 1;
-    const V = new Float32Array(nx * ny * nz).fill(NaN), idx = (i, j, k) => i + nx * (j + ny * k);
-    // work block by block: each block only evaluates the primitives whose (padded) box touches it,
-    // and blocks whose corners are all far from the surface are filled without detail
-    const C = 6, cs = C * step, band = cs * 1.8;
-    const near = (lo, hi) => root.PT_NOCULL ? P : P.filter(p => p.lo[0] <= hi[0] && p.hi[0] >= lo[0] && p.lo[1] <= hi[1] && p.hi[1] >= lo[1] && p.lo[2] <= hi[2] && p.hi[2] >= lo[2]);
-    for (let bk = 0; bk < nz; bk += C) for (let bj = 0; bj < ny; bj += C) for (let bi = 0; bi < nx; bi += C) {
-      const ie = Math.min(nx - 1, bi + C), je = Math.min(ny - 1, bj + C), ke = Math.min(nz - 1, bk + C);
-      const lo = [x0 + bi * step, y0 + bj * step, z0 + bk * step], hi = [x0 + ie * step, y0 + je * step, z0 + ke * step];
-      const L = near(lo, hi);
-      const cx = (lo[0] + hi[0]) / 2, cy = (lo[1] + hi[1]) / 2, cz = (lo[2] + hi[2]) / 2;
-      const dc = L.length ? sdf(L, cx, cy, cz) : 1;
-      if (Math.abs(dc) > band) { for (let k = bk; k <= ke; k++) for (let j = bj; j <= je; j++) for (let i = bi; i <= ie; i++) { const q = idx(i, j, k); if (isNaN(V[q])) V[q] = dc; } continue; }
-      for (let k = bk; k <= ke; k++) for (let j = bj; j <= je; j++) for (let i = bi; i <= ie; i++) V[idx(i, j, k)] = sdf(L, x0 + i * step, y0 + j * step, z0 + k * step);
-    }
-    const cell = new Int32Array(nx * ny * nz).fill(-1), pos = [];
-    const E = [[0, 1], [2, 3], [4, 5], [6, 7], [0, 2], [1, 3], [4, 6], [5, 7], [0, 4], [1, 5], [2, 6], [3, 7]];
-    const cv = new Float64Array(8);
-    for (let k = 0; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
-      let mask = 0;
-      for (let c = 0; c < 8; c++) { const v = V[idx(i + (c & 1), j + ((c >> 1) & 1), k + (c >> 2))]; cv[c] = v; if (v < 0) mask |= 1 << c; }
-      if (mask === 0 || mask === 255) continue;
-      let sx = 0, sy = 0, sz = 0, cnt = 0;
-      for (const [a, b] of E) {
-        if ((cv[a] < 0) === (cv[b] < 0)) continue;
-        const t = cv[a] / (cv[a] - cv[b]);
-        sx += (a & 1) + t * ((b & 1) - (a & 1)); sy += ((a >> 1) & 1) + t * (((b >> 1) & 1) - ((a >> 1) & 1)); sz += (a >> 2) + t * ((b >> 2) - (a >> 2)); cnt++;
-      }
-      cell[idx(i, j, k)] = pos.length / 3;
-      pos.push(x0 + (i + sx / cnt) * step, y0 + (j + sy / cnt) * step, z0 + (k + sz / cnt) * step);
-    }
-    const tri = [];
-    const quad = (a, b, c, d, flip) => { if (a < 0 || b < 0 || c < 0 || d < 0) return; if (flip) tri.push(a, b, c, a, c, d); else tri.push(a, c, b, a, d, c); };
-    for (let k = 1; k < nz - 1; k++) for (let j = 1; j < ny - 1; j++) for (let i = 1; i < nx - 1; i++) {
-      const v0 = V[idx(i, j, k)], in0 = v0 < 0;
-      if (in0 !== (V[idx(i + 1, j, k)] < 0)) quad(cell[idx(i, j, k)], cell[idx(i, j - 1, k)], cell[idx(i, j - 1, k - 1)], cell[idx(i, j, k - 1)], in0);
-      if (in0 !== (V[idx(i, j + 1, k)] < 0)) quad(cell[idx(i, j, k)], cell[idx(i, j, k - 1)], cell[idx(i - 1, j, k - 1)], cell[idx(i - 1, j, k)], in0);
-      if (in0 !== (V[idx(i, j, k + 1)] < 0)) quad(cell[idx(i, j, k)], cell[idx(i - 1, j, k)], cell[idx(i - 1, j - 1, k)], cell[idx(i, j - 1, k)], in0);
-    }
-    // project vertices onto the true surface and take normals from the field gradient
-    const nv = pos.length / 3, N = new Float32Array(nv * 3), Pos = new Float32Array(pos), G = new Float32Array(nv * 6), gd = new Float64Array(6), h = step * 0.5;
-    const lists = new Map();
-    for (let v = 0; v < nv; v++) {
-      let x = Pos[v * 3], y = Pos[v * 3 + 1], z = Pos[v * 3 + 2], gx = 0, gy = 0, gz = 0;
-      const bi = Math.floor((x - x0) / cs), bj = Math.floor((y - y0) / cs), bk = Math.floor((z - z0) / cs), bkey = bi + "," + bj + "," + bk;
-      let Q = lists.get(bkey);
-      if (!Q) { Q = near([x0 + bi * cs - cs, y0 + bj * cs - cs, z0 + bk * cs - cs], [x0 + bi * cs + 2 * cs, y0 + bj * cs + 2 * cs, z0 + bk * cs + 2 * cs]); lists.set(bkey, Q); }
-      for (let it = 0; it < 2; it++) {
-        const d = sdf(Q, x, y, z);
-        gx = sdf(Q, x + h, y, z) - sdf(Q, x - h, y, z); gy = sdf(Q, x, y + h, z) - sdf(Q, x, y - h, z); gz = sdf(Q, x, y, z + h) - sdf(Q, x, y, z - h);
-        const l = Math.hypot(gx, gy, gz) || 1; gx /= l; gy /= l; gz /= l;
-        if (it === 0 && Math.abs(d) < step) { x -= gx * d; y -= gy * d; z -= gz * d; }
-      }
-      Pos[v * 3] = x; Pos[v * 3 + 1] = y; Pos[v * 3 + 2] = z; N[v * 3] = gx; N[v * 3 + 1] = gy; N[v * 3 + 2] = gz;
-      groupDist(Q, x, y, z, gd); for (let g = 0; g < 6; g++) G[v * 6 + g] = gd[g];
-    }
-    return { pos: Pos, norm: N, index: tri.length > 65535 ? new Uint32Array(tri) : new Uint16Array(tri), groups: G };
-  }
+  function makeLib(THREE, META, BIN) {
+    const bytes = Uint8Array.from(atob(BIN), c => c.charCodeAt(0)).buffer;
+    const view = (T, off, len) => new T(bytes, off, len);
+    const N = META.n, NT = META.nt, X = META.extra || {}, DEG = Math.PI / 180;
+    const V3 = a => new THREE.Vector3(a[0], a[1], a[2]);
+    const f16 = h => { const s = (h & 0x8000) ? -1 : 1, e = (h >> 10) & 31, m = h & 1023; return e === 0 ? s * 2 ** -14 * (m / 1024) : e === 31 ? (m ? NaN : s * Infinity) : s * 2 ** (e - 15) * (1 + m / 1024); };
+    const ORDER = META.rig.order, PARENT = META.rig.parent, BI = Object.fromEntries(ORDER.map((b, i) => [b, i]));
+    const RIG = { f: META.rig, m: META.rigM || META.rig };
+    const segOfBone = b => /^(head|neck)/.test(b) ? 0 : /^(shoulder|upperarm|lowerarm|wrist)\d*\.R$/.test(b) ? 2 : /^(shoulder|upperarm|lowerarm|wrist)\d*\.L$/.test(b) ? 3
+      : /^(upperleg|lowerleg|foot)\d*\.R$/.test(b) ? 4 : /^(upperleg|lowerleg|foot)\d*\.L$/.test(b) ? 5 : 1;
 
-  function build(o, quality) {
-    const F = factors(o), P = prep(bodyParts(F));
-    const m = mesh(P, quality === "high" ? 0.0042 : quality === "low" ? 0.008 : 0.0055);
-    return { ...m, F };
+    /* shared geometry */
+    const g = new THREE.BufferGeometry();
+    const P = view(Float32Array, META.P, N * 3).slice();
+    g.setAttribute("position", new THREE.BufferAttribute(P, 3));
+    g.setIndex(new THREE.BufferAttribute(view(Uint16Array, META.T, NT * 3).slice(), 1));
+    const J = view(Uint8Array, META.J, N * 4);
+    g.setAttribute("skinIndex", new THREE.BufferAttribute(new Uint16Array(J), 4));
+    const w = view(Uint8Array, META.W, N * 4), wf = new Float32Array(N * 4);
+    for (let i = 0; i < N; i++) { let s = 0; for (let k = 0; k < 4; k++) s += w[i * 4 + k]; for (let k = 0; k < 4; k++) wf[i * 4 + k] = s ? w[i * 4 + k] / s : (k ? 0 : 1); }
+    g.setAttribute("skinWeight", new THREE.BufferAttribute(wf, 4));
+    const nf = META.nf, Fr = view(Uint16Array, META.F, N * nf), fa = new Float32Array(N * 4), fb = new Float32Array(N * 4);
+    for (let i = 0; i < N; i++) for (let k = 0; k < 4; k++) { fa[i * 4 + k] = f16(Fr[i * nf + k]); fb[i * 4 + k] = f16(Fr[i * nf + 4 + k]); }
+    g.setAttribute("fA", new THREE.BufferAttribute(fa, 4));
+    g.setAttribute("fB", new THREE.BufferAttribute(fb, 4));
+    // segment weights from the bone weights, so segment colours blend smoothly across the joints
+    const sA = new Float32Array(N * 3), sB = new Float32Array(N * 3), BSEG = ORDER.map(segOfBone);
+    for (let i = 0; i < N; i++) for (let k = 0; k < 4; k++) { const s = BSEG[J[i * 4 + k]], ww = wf[i * 4 + k]; if (s < 3) sA[i * 3 + s] += ww; else sB[i * 3 + s - 3] += ww; }
+    g.setAttribute("sA", new THREE.BufferAttribute(sA, 3));
+    g.setAttribute("sB", new THREE.BufferAttribute(sB, 3));
+    g.computeVertexNormals();
+    const N0 = g.attributes.normal.array;
+    g.morphTargetsRelative = true; g.morphAttributes.position = []; g.morphAttributes.normal = [];
+    const tmp = new THREE.BufferGeometry(); tmp.setIndex(g.index);
+    const names = [];
+    for (const m of META.morphs) {
+      const idx = view(Uint16Array, m.idx, m.count), d = view(Int16Array, m.d, m.count * 3), D = new Float32Array(N * 3);
+      for (let j = 0; j < m.count; j++) for (let k = 0; k < 3; k++) D[idx[j] * 3 + k] = d[j * 3 + k] / 500;
+      const PP = P.slice(); for (let j = 0; j < PP.length; j++) PP[j] += D[j];
+      tmp.setAttribute("position", new THREE.BufferAttribute(PP, 3)); tmp.computeVertexNormals();
+      const NN = tmp.attributes.normal.array, DN = new Float32Array(N * 3);
+      for (let j = 0; j < NN.length; j++) DN[j] = NN[j] - N0[j];
+      g.morphAttributes.position.push(new THREE.BufferAttribute(D, 3));
+      g.morphAttributes.normal.push(new THREE.BufferAttribute(DN, 3));
+      names.push(m.name);
+    }
+    tmp.dispose();
+    g.computeBoundingSphere(); g.boundingSphere.radius *= 1.6;
+    const MORPH = Object.fromEntries(names.map((nm, i) => [nm, i]));
+
+    // surface points for posture marks: the most forward vertex near a rest-pose point (female rest pose, cm)
+    const front = (x, y, r = 1.6) => { let best = -1, bz = -1e9; for (let i = 0; i < N; i++) { const px = P[i * 3], py = P[i * 3 + 1], pz = P[i * 3 + 2]; if (Math.abs(px - x) < r && Math.abs(py - y) < r && pz > bz) { bz = pz; best = i; } } return best; };
+    const LM = {
+      head: [front(0, 150.5)], upper: [front(0, 117)], lower: [front(0, 99)],
+      shoulders: { R: [front(-15.5, 128.5, 1.8)], L: [front(15.5, 128.5, 1.8)] },
+      pelvis: { R: [front(-10.5, 88)], L: [front(10.5, 88)] },
+      knees: { R: [front(-13.2, 46)], L: [front(13.2, 46)] },
+      feet: { R: [front(-16, 4.5, 2.5)], L: [front(16, 4.5, 2.5)] },
+    };
+    let top = 0; for (let i = 1; i < N; i++) if (P[i * 3 + 1] > P[top * 3 + 1]) top = i;
+
+    /* one shader paints skin, outfit, shoes, hair, eyes and lips; in a data mode it tints each body segment */
+    function material(c) {
+      const m = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0 });
+      const col = k => new THREE.Color(c[k] || "#888");
+      const U = {
+        cSkin: { value: col("skin") }, cSuit: { value: col("suit") }, cPanel: { value: col("panel") }, cTop: { value: col("top") },
+        cShoe: { value: col("shoe") }, cHair: { value: col("hair") }, cLip: { value: col("lip") }, cBrow: { value: col("brow") },
+        cIris: { value: col("iris") }, cSclera: { value: col("sclera") },
+        uMid: { value: 0 }, uTwo: { value: 0 }, uShorts: { value: c.shorts ? 1 : 0 }, uHair: { value: 1 }, uFace: { value: 1 },
+        uCut: { value: new THREE.Vector2(57, 90) },
+        uTint: { value: 0 }, uSeg: { value: [0, 1, 2, 3, 4, 5].map(() => new THREE.Color(0xc7c2bd)) },
+        rSkin: { value: 0.52 }, rCloth: { value: 0.8 },
+      };
+      m.userData.U = U;
+      m.onBeforeCompile = sh => {
+        Object.assign(sh.uniforms, U);
+        sh.vertexShader = sh.vertexShader
+          .replace("#include <common>", "#include <common>\nattribute vec4 fA; attribute vec4 fB; attribute vec3 sA; attribute vec3 sB; varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY;")
+          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvA = fA; vB = fB; vSA = sA; vSB = sB; vY = position.y;");
+        sh.fragmentShader = sh.fragmentShader
+          .replace("#include <common>", `#include <common>
+varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY;
+uniform vec3 cSkin, cSuit, cPanel, cTop, cShoe, cHair, cLip, cBrow, cIris, cSclera;
+uniform vec3 uSeg[6];
+uniform vec2 uCut;
+uniform float uMid, uFace, uTwo, uHair, uShorts, uTint, rSkin, rCloth;
+float edge(float f, float w) { float d = max(fwidth(f) * 0.9 + w, 1e-4); return smoothstep(-d, d, f); }`)
+          .replace("vec4 diffuseColor = vec4( diffuse, opacity );", `
+float suit = edge(vA.x, 0.0), panel = edge(vA.y, 0.0) * suit, shoe = edge(vA.z, 0.0);
+float top = edge(vA.w, 0.0);
+vec3 cloth = mix(cSuit, cTop, uTwo * top);
+if (uMid > 0.5) suit *= max(top, 1.0 - edge(vA.w + 6.0, 0.0));
+// shorts: only the band between mid-thigh and the waist
+if (uShorts > 0.5) { suit *= edge(vY - uCut.x, 0.0) * (1.0 - edge(vY - uCut.y, 0.0)); panel *= suit; }
+vec3 base = mix(cSkin, cloth, suit);
+base = mix(base, cPanel, panel * (1.0 - uTwo));
+base = mix(base, cShoe, shoe);
+if (uTint > 0.0) {
+  vec3 sc = uSeg[0] * vSA.x + uSeg[1] * vSA.y + uSeg[2] * vSA.z + uSeg[3] * vSB.x + uSeg[4] * vSB.y + uSeg[5] * vSB.z;
+  base = mix(base, sc, uTint * (1.0 - vSA.x));
+}
+base = mix(base, cLip, edge(vB.x, 0.0) * uFace * 0.85 * (1.0 - uTint * 0.7));
+base = mix(base, cBrow, edge(vB.y, 0.0) * uFace * 0.9);
+float hair = smoothstep(-0.7, 0.5, vB.z) * uHair;
+base = mix(base, cHair, hair);
+if (vB.w > -0.5) { base = uFace > 0.5 ? mix(cSclera, cIris, edge(vB.w, 0.0)) : cSkin; base *= 1.0 - 0.8 * edge(vB.w - 0.31, 0.0) * uFace; }
+float clothAmt = max(max(suit, shoe), hair * 0.6) * (1.0 - uTint * 0.5);
+vec4 diffuseColor = vec4( base, opacity );`)
+          .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(rSkin, rCloth, clothAmt);");
+      };
+      m.customProgramCacheKey = () => "ptbody-v1";
+      return m;
+    }
+
+    /* standing rest pose: arms by the sides, legs under the hips (the source mesh is in an A-pose) */
+    const SIDE = { L: 1, R: -1 };
+    function restDirs(arms) {
+      const d = {};
+      for (const s of "LR") {
+        const sd = SIDE[s], a = (9 + arms) * DEG;
+        const up = new THREE.Vector3(sd * Math.sin(a), -Math.cos(a), -0.04).normalize();
+        d["upperarm01." + s] = up; d["upperarm02." + s] = up;
+        const lo = new THREE.Vector3(sd * Math.sin(a - 4 * DEG), -1, 0.1).normalize();
+        d["lowerarm01." + s] = lo; d["lowerarm02." + s] = lo; d["wrist." + s] = new THREE.Vector3(sd * 0.06, -1, 0.06).normalize();
+        d["upperleg01." + s] = new THREE.Vector3(sd * 0.045, -1, 0).normalize(); d["upperleg02." + s] = d["upperleg01." + s];
+        d["lowerleg01." + s] = new THREE.Vector3(sd * 0.012, -1, -0.025).normalize(); d["lowerleg02." + s] = d["lowerleg01." + s];
+        d["foot." + s] = "keep";
+      }
+      return d;
+    }
+
+    class Body {
+      constructor(sex, mat) {
+        this.sex = sex === "f" ? "f" : "m";
+        const R = RIG[this.sex];
+        this.HEAD = ORDER.map(b => V3(R.heads[b])); this.TAIL = ORDER.map(b => V3(R.tails[b]));
+        this.BIND = ORDER.map((b, i) => this.TAIL[i].clone().sub(this.HEAD[i]).normalize());
+        this.mesh = new THREE.SkinnedMesh(g, mat);
+        this.mesh.castShadow = true; this.mesh.receiveShadow = true; this.mesh.frustumCulled = false;
+        this.mesh.morphTargetInfluences = new Array(names.length).fill(0);
+        if (this.sex === "m" && MORPH.male != null) this.mesh.morphTargetInfluences[MORPH.male] = 1;
+        this.bones = ORDER.map((b, i) => { const B = new THREE.Bone(); B.name = b; const p = PARENT[i]; B.position.copy(p < 0 ? this.HEAD[i] : this.HEAD[i].clone().sub(this.HEAD[p])); return B; });
+        this.bones.forEach((B, i) => { if (PARENT[i] >= 0) this.bones[PARENT[i]].add(B); });
+        this.group = new THREE.Group(); this.inner = new THREE.Group();
+        this.group.add(this.inner); this.inner.add(this.mesh); this.mesh.add(this.bones[0]);
+        this.mesh.updateMatrixWorld(true);
+        this.mesh.bind(new THREE.Skeleton(this.bones));
+        this.addHair();
+      }
+      // hair: a thin shell over the painted scalp (short for him) plus a bun for her, riding on the head bone
+      addHair() {
+        const Pp = g.attributes.position.array, Nn = g.attributes.normal.array, Fb = g.attributes.fB.array, idx = g.index.array;
+        const hb = this.bones[BI.head], h0 = this.HEAD[BI.head], map = new Map(), pos = [], tri = [], man = this.sex === "m";
+        const D = man && MORPH.male != null ? g.morphAttributes.position[MORPH.male].array : null;
+        const sk = g.attributes.skinIndex.array, sw = g.attributes.skinWeight.array;
+        const headW = i => { let ww = 0; for (let k = 0; k < 4; k++) if (sk[i * 4 + k] === BI.head) ww += sw[i * 4 + k]; return ww; };
+        const ok = i => Fb[i * 4 + 2] > (man ? 0.25 : 0.05) && headW(i) > 0.55;
+        const vid = i => {
+          if (!map.has(i)) {
+            map.set(i, pos.length / 3);
+            const o = (man ? 0.3 : 0.42) * Math.min(1, Math.max(0, Fb[i * 4 + 2] - 0.05) / 1.6);
+            pos.push(...[0, 1, 2].map(k => Pp[i * 3 + k] + (D ? D[i * 3 + k] : 0) + Nn[i * 3 + k] * o - h0.getComponent(k)));
+          }
+          return map.get(i);
+        };
+        for (let t = 0; t < idx.length; t += 3) { const a = idx[t], b = idx[t + 1], c = idx[t + 2]; if (ok(a) && ok(b) && ok(c)) tri.push(vid(a), vid(b), vid(c)); }
+        const hg = new THREE.BufferGeometry(); hg.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); hg.setIndex(tri); hg.computeVertexNormals();
+        this.hairMat = new THREE.MeshStandardMaterial({ color: man ? "#1E1511" : "#2E1F18", roughness: 0.55, metalness: 0 });
+        const shell = new THREE.Mesh(hg, this.hairMat); shell.castShadow = true; this.hair = [shell];
+        if (!man) {
+          const X0 = X.bun || [0, 7.5, -7.6];
+          const bun = new THREE.Mesh(new THREE.SphereGeometry(1, 32, 20), this.hairMat); bun.scale.set(3.5, 3.1, 2.9); bun.position.set(X0[0], X0[1], X0[2]); bun.castShadow = true;
+          const tie = new THREE.Mesh(new THREE.TorusGeometry(2.3, 0.45, 10, 28), this.hairMat); tie.position.set(X0[0], X0[1] - 0.3, X0[2] + 2.0); tie.rotation.x = 0.25;
+          this.hair.push(bun, tie);
+        }
+        this.hair.forEach(m => hb.add(m));
+      }
+      pose(Rt, dirs) {
+        const nb = ORDER.length, W = new Array(nb), Wr = new Array(nb), q = new THREE.Quaternion();
+        for (let i = 0; i < nb; i++) {
+          const b = ORDER[i], p = PARENT[i], pr = p < 0 ? new THREE.Quaternion() : Wr[p], pw = p < 0 ? new THREE.Quaternion() : W[p];
+          const d = dirs[b];
+          Wr[i] = d === "keep" ? new THREE.Quaternion() : d ? new THREE.Quaternion().setFromUnitVectors(this.BIND[i], d) : pr.clone();
+          const restLocal = pr.clone().invert().multiply(Wr[i]);
+          const wq = pw.clone().multiply(restLocal);
+          if (Rt[b]) wq.premultiply(q.setFromEuler(new THREE.Euler(Rt[b][0] * DEG, Rt[b][1] * DEG, Rt[b][2] * DEG, "XYZ")));
+          W[i] = wq;
+          this.bones[i].quaternion.copy(pw.clone().invert().multiply(wq));
+        }
+      }
+      // fat: overall softness (-1..1.8); Pt: part sizes (1 = average)
+      update(fat, Pt) {
+        const I = this.mesh.morphTargetInfluences, M = MORPH, man = this.sex === "m";
+        I.fill(0); if (man && M.male != null) I[M.male] = 1;
+        I[M.fatUp] = clamp(fat, 0, 1.7); I[M.fatDown] = clamp(-fat / (man ? 0.6 : 0.35), 0, 1); I[M.belly] = clamp((fat - (man ? 0.15 : 0.35)) * (man ? 1 : 0.8), 0, man ? 1.1 : 0.8);
+        const cal = X.cal || {};
+        for (const k of ["shoulders", "bust", "arms", "waist", "hips", "thighs", "calves"]) {
+          const v = Pt[k] ?? 1, c = cal[k] || { up: 0.15, down: 0.15 };
+          if (v > 1) I[M[k + "Up"]] = clamp((v - 1) / c.up, 0, 2); else if (v < 1) I[M[k + "Down"]] = clamp((1 - v) / c.down, 0, 2);
+        }
+        // extra weight goes where each sex usually carries it: his belly and waist, her hips and thighs
+        const ex = Math.max(0, fat - 0.5);
+        const more = (k, ww) => { if (!I[M[k + "Down"]]) I[M[k + "Up"]] = Math.min(2.2, I[M[k + "Up"]] + ww); };
+        if (man) { more("waist", ex * 0.9); more("arms", ex * 0.25); more("thighs", ex * 0.2); I[M.belly] = Math.min(1.4, I[M.belly] + ex * 0.5); }
+        else { more("waist", ex * 0.7); more("hips", ex * 0.6); more("thighs", ex * 0.4); more("arms", ex * 0.35); more("bust", ex * 0.35); more("calves", ex * 0.25); I[M.belly] = Math.min(1.1, I[M.belly] + ex * 0.3); }
+        const armOut = clamp(fat, 0, 1.3) * 5 + Math.max(0, (Pt.hips ?? 1) - 1) * 18 + Math.max(0, (Pt.arms ?? 1) - 1) * 12 + Math.max(0, (Pt.waist ?? 1) - 1) * 10 + (man ? 1.5 : 0);
+        this.pose({}, restDirs(armOut));
+        this.bones[0].position.copy(this.HEAD[0]);
+        this.mesh.updateMatrixWorld(true);
+        const v = new THREE.Vector3(); let low = Infinity;
+        for (const i of (X.sole || [])) { this.mesh.getVertexPosition(i, v); low = Math.min(low, v.y); }
+        this.inner.position.y = isFinite(low) ? -low : 0;
+        this.mesh.getVertexPosition(top, v); this.height = v.y + this.inner.position.y;
+      }
+      // a surface point on the posed body, in this.group space
+      point(i, out = new THREE.Vector3()) { this.mesh.getVertexPosition(i, out); out.y += this.inner.position.y; return out; }
+      bonePoint(b, out = new THREE.Vector3()) { this.bones[BI[b]].getWorldPosition(out); return this.group.worldToLocal(out); }
+      dispose() { this.hair.forEach(m => m.geometry.dispose()); this.hairMat.dispose(); }
+    }
+    return { THREE, Body, material, LM };
   }
 
   /* ---------- colours ---------- */
@@ -258,20 +315,13 @@
     if (mode === "muscle") { const p = a.m * 100; return p < 90 ? COL.high : p <= 110 ? COL.ok : COL.strong; }
     const p = a.f * 100; return p < 80 ? COL.low : p <= 160 ? COL.ok : p <= 220 ? COL.high : COL.vhigh;
   }
-  function colors(m, mode) {
-    const nv = m.pos.length / 3, out = new Float32Array(nv * 3), gcol = GROUP_SEG.map(s => segColor(m.F, s, mode));
-    for (let v = 0; v < nv; v++) {
-      let mn = 1e9; for (let g = 0; g < 6; g++) mn = Math.min(mn, m.groups[v * 6 + g]);
-      let r = 0, gg = 0, b = 0, ws = 0;
-      for (let g = 0; g < 6; g++) { const w = Math.exp(-(m.groups[v * 6 + g] - mn) / 0.006); r += gcol[g][0] * w; gg += gcol[g][1] * w; b += gcol[g][2] * w; ws += w; }
-      out[v * 3] = r / ws; out[v * 3 + 1] = gg / ws; out[v * 3 + 2] = b / ws;
-    }
-    return out;
-  }
+  // realistic look: skin, athletic outfit (shorts for him, the full set for her), white trainers
+  const LOOK = {
+    m: { shorts: 1, skin: "#C1906F", suit: "#1D2027", panel: "#2B2F38", top: "#1D2027", shoe: "#ECECEC", hair: "#1E1511", lip: "#A86E60", brow: "#2A1E18", iris: "#3E2B20", sclera: "#EFEBE6" },
+    f: { skin: "#C99A7A", suit: "#1F2229", panel: "#2E323C", top: "#1F2229", shoe: "#ECECEC", hair: "#2E1F18", lip: "#B5705F", brow: "#33241C", iris: "#45302A", sclera: "#F2EEE8" },
+  };
 
   /* ---------- viewer ---------- */
-  let THREE_P = null;
-  const loadThree = () => THREE_P || (THREE_P = import(root.PT_THREE_URL || THREE_URL));
   const fmt = (v, d = 1) => v == null ? "—" : (Math.round(v * 10 ** d) / 10 ** d).toString();
 
   const CSS = `
@@ -299,8 +349,8 @@
     injectCss();
     el.classList.add("pta");
     el.innerHTML = `<div class="load">Building 3D body…</div>`;
-    const THREE = await loadThree();
-    let o = { mode: "fat", ...opts };
+    const LIB = await loadLib(), THREE = LIB.THREE;
+    let o = { mode: "clay", ...opts };
     el.innerHTML = `<canvas aria-label="3D body model. Drag to turn it."></canvas><svg class="lines"></svg>
       <div class="bar"><div class="grp sex"><button data-sex="m">Male</button><button data-sex="f">Female</button></div>
         <div class="grp mode"><button data-mode="clay">Body</button><button data-mode="muscle">Muscle</button><button data-mode="fat">Fat</button></div></div>
@@ -312,17 +362,17 @@
     renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(30, 1, 0.05, 20);
-    scene.add(new THREE.HemisphereLight(0xf4f1ff, 0x30302c, 1.1));
-    const key = new THREE.DirectionalLight(0xffffff, 2.4); key.position.set(-1.4, 2.4, 2.2); key.castShadow = true;
+    scene.add(new THREE.HemisphereLight(0xf4f1ff, 0x3a3532, 1.0));
+    const key = new THREE.DirectionalLight(0xfff6ee, 2.3); key.position.set(-1.4, 2.4, 2.2); key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024); Object.assign(key.shadow.camera, { left: -0.7, right: 0.7, top: 1.2, bottom: -0.2, near: 0.5, far: 6 }); key.shadow.bias = -0.0006; key.shadow.normalBias = 0.01;
     scene.add(key);
-    const fill = new THREE.DirectionalLight(0xdde6ff, 0.7); fill.position.set(2, 1.2, 1.5); scene.add(fill);
-    const rim = new THREE.DirectionalLight(0xffffff, 1.8); rim.position.set(0.5, 1.8, -2.5); scene.add(rim);
-    const rim2 = new THREE.DirectionalLight(0xffe7d6, 1.0); rim2.position.set(-1.8, 0.8, -1.5); scene.add(rim2);
+    const fill = new THREE.DirectionalLight(0xdde6ff, 0.75); fill.position.set(2, 1.2, 1.5); scene.add(fill);
+    const rim = new THREE.DirectionalLight(0xffffff, 1.7); rim.position.set(0.5, 1.8, -2.5); scene.add(rim);
+    const rim2 = new THREE.DirectionalLight(0xffe7d6, 0.9); rim2.position.set(-1.8, 0.8, -1.5); scene.add(rim2);
     // floor: soft contact shadow + accent ring
     const accent = getComputedStyle(el).getPropertyValue("--accent").trim() || "#d6303a";
     const tex = (() => { const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d"); const gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
-      gr.addColorStop(0, "rgba(0,0,0,.55)"); gr.addColorStop(0.45, "rgba(0,0,0,.25)"); gr.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = gr; g.fillRect(0, 0, 256, 256); const t = new THREE.CanvasTexture(c); return t; })();
+      gr.addColorStop(0, "rgba(0,0,0,.55)"); gr.addColorStop(0.45, "rgba(0,0,0,.25)"); gr.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = gr; g.fillRect(0, 0, 256, 256); return new THREE.CanvasTexture(c); })();
     const shadowDisc = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.55), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
     shadowDisc.rotation.x = -Math.PI / 2; shadowDisc.position.y = 0.001; scene.add(shadowDisc);
     const ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.305, 96), new THREE.MeshBasicMaterial({ color: new THREE.Color(accent), transparent: true, opacity: 0.85 }));
@@ -331,18 +381,34 @@
     ring2.rotation.x = -Math.PI / 2; ring2.position.y = 0.0015; scene.add(ring2);
     const recv = new THREE.Mesh(new THREE.PlaneGeometry(3, 3), new THREE.ShadowMaterial({ opacity: 0.22 })); recv.rotation.x = -Math.PI / 2; recv.receiveShadow = true; scene.add(recv);
 
-    const mat = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.48, metalness: 0, clearcoat: 0.25, clearcoatRoughness: 0.5, sheen: 0.4, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xffffff) });
     const body = new THREE.Group(); scene.add(body);
-    let meshObj = null, built = null, anchors = {};
+    const mats = { m: LIB.material(LOOK.m), f: LIB.material(LOOK.f) };
+    let figure = null, F = null, anchors = {};
     const markGroup = new THREE.Group(); body.add(markGroup);
-    // posture marks: [{ p: [x, y, z], c: "#hex", s: 1..3 }] in body units (client's right = -x)
+    const sexOf = () => o.sex === "f" ? "f" : "m";
+
+    // a posture mark sits on a skin point of the posed body; marks given as p use body units directly
+    function markPos(m, out) {
+      const L = m.r && LIB.LM[m.r];
+      if (L && figure) {
+        const list = Array.isArray(L) ? L : L[m.side];
+        if (list) { figure.point(list[0], out).applyMatrix4(figure.group.matrix); out.z += 0.004; return out; }
+      }
+      return m.p ? out.set(m.p[0], m.p[1], m.p[2]) : null;
+    }
     function drawMarks() {
       markGroup.children.slice().forEach(m => { markGroup.remove(m); m.geometry.dispose(); m.material.dispose(); });
+      const list = [];
       for (const m of o.marks || []) {
+        const L = m.r && LIB.LM[m.r];
+        if (L && !Array.isArray(L) && !L[m.side]) list.push({ ...m, side: "L" }, { ...m, side: "R" }); else list.push(m);
+      }
+      for (const m of list) {
+        const at = markPos(m, new THREE.Vector3()); if (!at) continue;
         const col = new THREE.Color(m.c || "#e0a82e"), r = 0.007 + 0.0025 * (m.s || 1);
         const dot = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14), new THREE.MeshBasicMaterial({ color: col }));
         const halo = new THREE.Mesh(new THREE.SphereGeometry(r * 2.1, 20, 14), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.28, depthWrite: false }));
-        dot.position.set(...m.p); halo.position.set(...m.p); markGroup.add(halo, dot);
+        dot.position.copy(at); halo.position.copy(at); markGroup.add(halo, dot);
       }
     }
     let rotY = 0.35, rotTarget = rotY, tilt = 0.06, zoom = 1, auto = true, raf = 0, dead = false;
@@ -355,22 +421,31 @@
       const ty = 0.45 + (1 - 1 / zoom) * 0.3;
       cam.position.set(0, ty + Math.sin(tilt) * dist, Math.cos(tilt) * dist); cam.lookAt(0, ty, 0); cam.updateProjectionMatrix();
     }
+    function paint() {
+      const U = mats[sexOf()].userData.U;
+      U.uTint.value = o.mode === "clay" ? 0 : 0.86;
+      GROUP_SEG.forEach((s, i) => { const c = s ? segColor(F, s, o.mode) : [0.8, 0.77, 0.74]; U.uSeg.value[i].setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace); });
+    }
     function rebuild() {
-      built = build(o, root.innerWidth < 600 ? "med" : "high");
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute("position", new THREE.BufferAttribute(built.pos, 3));
-      geo.setAttribute("normal", new THREE.BufferAttribute(built.norm, 3));
-      geo.setAttribute("color", new THREE.BufferAttribute(colors(built, o.mode), 3));
-      geo.setIndex(new THREE.BufferAttribute(built.index, 1));
-      if (meshObj) { body.remove(meshObj); meshObj.geometry.dispose(); }
-      meshObj = new THREE.Mesh(geo, mat); meshObj.castShadow = true; meshObj.receiveShadow = true; body.add(meshObj);
-      // label anchors on the body surface (client's right = -x)
-      const sw = o.sex === "f" ? 0.098 : 0.108;
-      anchors = { ra: [-(sw + 0.02), 0.71, 0.01], la: [sw + 0.02, 0.71, 0.01], tr: [0.02, 0.6, 0.07], rl: [-0.056, 0.4, 0.045], ll: [0.056, 0.4, 0.045] };
-      ui();
+      F = factors(o);
+      const sex = sexOf();
+      if (!figure || figure.sex !== sex) {
+        if (figure) { body.remove(figure.group); figure.dispose(); }
+        figure = new LIB.Body(sex, mats[sex]); body.add(figure.group);
+      }
+      figure.update(F.fat, parts(F));
+      figure.group.scale.setScalar(1 / figure.height); body.updateMatrixWorld(true);   // keeps skin points and bone points consistent
+      // label anchors on the body (client's right = -x), in body units
+      const bp = (b, dx, dz) => { const v = figure.bonePoint(b).applyMatrix4(figure.group.matrix); return [v.x + dx, v.y, v.z + dz]; };
+      const mid = (a, b) => a.map((x, i) => (x + b[i]) / 2);
+      anchors = {
+        ra: mid(bp("upperarm02.R", -0.03, 0), bp("lowerarm01.R", -0.03, 0)), la: mid(bp("upperarm02.L", 0.03, 0), bp("lowerarm01.L", 0.03, 0)),
+        tr: bp("spine02", 0.02, 0.07), rl: mid(bp("upperleg02.R", 0, 0.05), bp("lowerleg01.R", 0, 0.05)), ll: mid(bp("upperleg02.L", 0, 0.05), bp("lowerleg01.L", 0, 0.05)),
+      };
+      paint(); ui(); drawMarks();
     }
     function ui() {
-      el.querySelectorAll("[data-sex]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.sex === (o.sex === "f" ? "f" : "m"))));
+      el.querySelectorAll("[data-sex]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.sex === sexOf())));
       el.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === o.mode)));
       const lg = el.querySelector(".legend2"), seg = o.seg || {};
       lg.innerHTML = o.mode === "muscle" ? [["Below standard", COL.high], ["Standard", COL.ok], ["Above standard", COL.strong]].map(([t, c]) => `<span><i style="background:rgb(${c.map(v => v * 255 | 0)})"></i>${t}</span>`).join("")
@@ -378,8 +453,8 @@
       const st = el.querySelector(".stat"), bmi = n(o.weight) && n(o.height) ? n(o.weight) / (n(o.height) / 100) ** 2 : null;
       st.innerHTML = [n(o.weight) != null && `<b>${fmt(n(o.weight))}</b> kg`, n(o.pbf) != null && `<b>${fmt(n(o.pbf))}</b>% fat`, bmi && `BMI <b>${fmt(bmi)}</b>`].filter(Boolean).map(x => `<div>${x}</div>`).join("");
       labelsEl.innerHTML = o.mode === "clay" ? "" : SEGS.map(s => {
-        const v = seg[s] || {}, F = built.F.f[s], c = segColor(built.F, s, o.mode).map(x => x * 255 | 0);
-        const kg = o.mode === "muscle" ? n(v.lean) : n(v.fat), pct = o.mode === "muscle" ? (n(v.leanPct) ?? (n(v.lean) != null ? F.m * 100 : null)) : (n(v.fatPct) ?? (n(v.fat) != null ? F.f * 100 : null));
+        const v = seg[s] || {}, Fs = F.f[s], c = segColor(F, s, o.mode).map(x => x * 255 | 0);
+        const kg = o.mode === "muscle" ? n(v.lean) : n(v.fat), pct = o.mode === "muscle" ? (n(v.leanPct) ?? (n(v.lean) != null ? Fs.m * 100 : null)) : (n(v.fatPct) ?? (n(v.fat) != null ? Fs.f * 100 : null));
         const txt = [kg != null && fmt(kg, 2) + " kg", pct != null && fmt(pct) + "%"].filter(Boolean).join(" · ") || "—";
         return `<div class="lbl" data-s="${s}" style="--c:rgb(${c})"><b>${SEG_NAME[s]}</b>${txt}</div>`;
       }).join("");
@@ -389,7 +464,7 @@
     function placeLabels() {
       const W = el.clientWidth, H = el.clientHeight; let svg = "";
       labelsEl.querySelectorAll(".lbl").forEach(l => {
-        const a = anchors[l.dataset.s]; v3.set(...a).applyMatrix4(body.matrixWorld);
+        const a = anchors[l.dataset.s]; if (!a) return; v3.set(a[0], a[1], a[2]).applyMatrix4(body.matrixWorld);
         const front = Math.cos(rotY) * a[2] - Math.sin(rotY) * a[0] > -0.02 || l.dataset.s === "tr";
         v3.project(cam); const x = (v3.x + 1) / 2 * W, y = (1 - v3.y) / 2 * H;
         const left = x < W / 2, lw = l.offsetWidth, lh = l.offsetHeight;
@@ -425,24 +500,23 @@
     el.addEventListener("click", e => {
       const b = e.target.closest("button"); if (!b || !el.contains(b)) return;
       if (b.dataset.sex) { o.sex = b.dataset.sex; rebuild(); o.onSex && o.onSex(o.sex); }
-      else if (b.dataset.mode) { o.mode = b.dataset.mode; meshObj.geometry.setAttribute("color", new THREE.BufferAttribute(colors(built, o.mode), 3)); ui(); }
+      else if (b.dataset.mode) { o.mode = b.dataset.mode; paint(); ui(); }
       else if (b.dataset.view != null) { auto = false; const t = Number(b.dataset.view) * Math.PI / 180, base = Math.round(rotTarget / (2 * Math.PI)) * 2 * Math.PI; rotTarget = base - t; }
     });
     const ro = new ResizeObserver(() => frame()); ro.observe(el);
-    rebuild(); drawMarks(); loop();
+    rebuild(); loop();
     return {
       update(next) {
         const shape = x => JSON.stringify({ ...x, marks: 0, onSex: 0 });
         const before = shape(o); o = { ...o, ...next };
-        if (shape(o) !== before) rebuild();
-        drawMarks();
+        if (shape(o) !== before) rebuild(); else drawMarks();
       },
       snapshot() { renderer.render(scene, cam); return canvas.toDataURL("image/png"); },
-      destroy() { dead = true; cancelAnimationFrame(raf); ro.disconnect(); renderer.dispose(); meshObj && meshObj.geometry.dispose(); el.innerHTML = ""; },
+      destroy() { dead = true; cancelAnimationFrame(raf); ro.disconnect(); figure && figure.dispose(); mats.m.dispose(); mats.f.dispose(); renderer.dispose(); el.innerHTML = ""; },
     };
   }
 
-  const api = { mount, build, factors, SEG_NAME, _t: { bodyParts, prep, sdf } };
+  const api = { mount, factors, parts, SEG_NAME };
   if (typeof module !== "undefined" && module.exports) module.exports = api;
   else root.PTAvatar = api;
 })(typeof window !== "undefined" ? window : globalThis);

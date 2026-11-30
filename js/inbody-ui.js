@@ -111,20 +111,19 @@
     });
     mountAvatars();
   }
-  // posture issues as coloured dots on the body (client's right = -x)
-  const REG = { head: [[0, 0.93, 0.05]], upper: [[0, 0.73, 0.075]], lower: [[0, 0.62, 0.075]],
-    shoulders: { R: [-0.112, 0.8, 0.02], L: [0.112, 0.8, 0.02] }, pelvis: { R: [-0.07, 0.52, 0.065], L: [0.07, 0.52, 0.065] },
-    knees: { R: [-0.058, 0.29, 0.04], L: [0.058, 0.29, 0.04] }, feet: { R: [-0.066, 0.03, 0.08], L: [0.066, 0.03, 0.08] } };
+  // posture issues as coloured dots on the body: the avatar places each region on the skin (head, upper, lower,
+  // shoulders, pelvis, knees, feet; L/R = client's side, both sides when none is given)
+  const SIDED = { shoulders: 1, pelvis: 1, knees: 1, feet: 1 }, MIDS = { head: 1, upper: 1, lower: 1 };
   const SEVC = ["", "#E0A82E", "#E07B2E", "#E0443A"];
   function marksOf(d) {
     const p = d.data.posture || {}, out = {};
     for (const it of POSTURE || []) {
       const sev = Number(p[it.k]?.sev) || 0; if (!sev) continue;
-      const reg = REG[it.r]; if (!reg) continue;
-      const side = p[it.k]?.side, list = Array.isArray(reg) ? reg : side === "L" ? [reg.L] : side === "R" ? [reg.R] : [reg.L, reg.R];
-      for (const xyz of list) { const k = xyz.join(); out[k] = Math.max(out[k] || 0, sev); }
+      if (!SIDED[it.r] && !MIDS[it.r]) continue;
+      const side = p[it.k]?.side, sides = MIDS[it.r] ? [""] : side === "L" || side === "R" ? [side] : ["L", "R"];
+      for (const sd of sides) { const k = it.r + ":" + sd; out[k] = Math.max(out[k] || 0, sev); }
     }
-    return Object.entries(out).map(([k, s]) => ({ p: k.split(",").map(Number), s, c: SEVC[s] }));
+    return Object.entries(out).map(([k, s]) => { const [r, side] = k.split(":"); return side ? { r, side, s, c: SEVC[s] } : { r, s, c: SEVC[s] }; });
   }
   function mountAvatars() {
     document.querySelectorAll(".ib3d-post[data-key] .ib3d-slot").forEach(slot => {
