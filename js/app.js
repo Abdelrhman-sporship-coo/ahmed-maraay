@@ -1587,4 +1587,6 @@ render();
     await enterDashboard(u);
   });
 })();
+// shared with js/inbody-ui.js (InBody reader + 3D body)
+window.PT = { S, ui, render, toast, esc, num, IMG, IMG_WAIT, loadImg };
 })();
