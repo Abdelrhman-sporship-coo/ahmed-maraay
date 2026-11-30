@@ -6,7 +6,7 @@
 (function () {
   "use strict";
   if (!window.PT) return;
-  const { S, ui, render, toast, esc, num, IMG, IMG_WAIT, loadImg } = window.PT;
+  const { S, ui, render, toast, esc, num, IMG, IMG_WAIT, loadImg, POSTURE } = window.PT;
   const SEGS = [["ra", "Right arm"], ["la", "Left arm"], ["tr", "Trunk"], ["rl", "Right leg"], ["ll", "Left leg"]];
   const SEGF = [["lean", "Lean kg"], ["leanPct", "Lean %"], ["fat", "Fat kg"], ["fatPct", "Fat %"]];
   const VAL = [["weight", "Weight", "kg"], ["height", "Height", "cm"], ["pbf", "Body fat", "%"], ["bfm", "Body fat mass", "kg"], ["smm", "Skeletal muscle mass", "kg"],
@@ -89,7 +89,7 @@
     const d = draftOf(key); if (!d) return null;
     const ib = d.data.ib || {}, n = x => num(x);
     const seg = {}; for (const [k] of SEGS) { const s = ib.seg?.[k] || {}; seg[k] = { lean: n(s.lean), leanPct: n(s.leanPct), fat: n(s.fat), fatPct: n(s.fatPct) }; }
-    return { sex: sexOf(d, clientOf(key)), height: n(d.data.height), weight: n(d.data.weight), pbf: n(ib.pbf), seg };
+    return { sex: sexOf(d, clientOf(key)), height: n(d.data.height), weight: n(d.data.weight), pbf: n(ib.pbf), seg, marks: marksOf(d) };
   }
 
   function paintMsg(key) { document.querySelectorAll(`.ib-tools[data-key="${CSS.escape(key)}"] .ibr-msg`).forEach(e => e.textContent = st[key]?.msg || ""); }
@@ -100,14 +100,35 @@
       // segment inputs + 3D body go right after the InBody fields
       const wrap = box.closest(".ibwrap");
       if (wrap && !wrap.nextElementSibling?.classList.contains("ibextra")) {
-        wrap.insertAdjacentHTML("afterend", `<div class="ibextra" data-key="${esc(key)}">${segInputs(key)}<div class="ib3d"><h4 class="mini">3D body</h4><div class="ib3d-slot"></div><p class="meta">Built from height, weight, body fat and the segment values. Drag to turn it, scroll or pinch to zoom.</p></div></div>`);
+        wrap.insertAdjacentHTML("afterend", `<div class="ibextra" data-key="${esc(key)}">${segInputs(key)}</div>`);
       }
+    });
+    // the 3D body replaces the flat figure in the Posture section (the old figure stays hidden, app.js still updates it)
+    document.querySelectorAll(".aform[data-draft]").forEach(f => {
+      const key = f.dataset.draft, map = f.querySelector("#bodymap");
+      if (!map || !draftOf(key) || map.previousElementSibling?.classList.contains("ib3d-post")) return;
+      map.insertAdjacentHTML("beforebegin", `<div class="ib3d-post" data-key="${esc(key)}"><div class="ib3d-slot"></div><p class="meta">Drag to turn · scroll or pinch to zoom. Dots show posture issues. Upload an InBody sheet below to shape the body from the client's numbers.</p></div>`);
     });
     mountAvatars();
   }
+  // posture issues as coloured dots on the body (client's right = -x)
+  const REG = { head: [[0, 0.93, 0.05]], upper: [[0, 0.73, 0.075]], lower: [[0, 0.62, 0.075]],
+    shoulders: { R: [-0.112, 0.8, 0.02], L: [0.112, 0.8, 0.02] }, pelvis: { R: [-0.07, 0.52, 0.065], L: [0.07, 0.52, 0.065] },
+    knees: { R: [-0.058, 0.29, 0.04], L: [0.058, 0.29, 0.04] }, feet: { R: [-0.066, 0.03, 0.08], L: [0.066, 0.03, 0.08] } };
+  const SEVC = ["", "#E0A82E", "#E07B2E", "#E0443A"];
+  function marksOf(d) {
+    const p = d.data.posture || {}, out = {};
+    for (const it of POSTURE || []) {
+      const sev = Number(p[it.k]?.sev) || 0; if (!sev) continue;
+      const reg = REG[it.r]; if (!reg) continue;
+      const side = p[it.k]?.side, list = Array.isArray(reg) ? reg : side === "L" ? [reg.L] : side === "R" ? [reg.R] : [reg.L, reg.R];
+      for (const xyz of list) { const k = xyz.join(); out[k] = Math.max(out[k] || 0, sev); }
+    }
+    return Object.entries(out).map(([k, s]) => ({ p: k.split(",").map(Number), s, c: SEVC[s] }));
+  }
   function mountAvatars() {
-    document.querySelectorAll(".ibextra[data-key] .ib3d-slot").forEach(slot => {
-      const key = slot.closest(".ibextra").dataset.key, o = avatarOpts(key); if (!o) return;
+    document.querySelectorAll(".ib3d-post[data-key] .ib3d-slot").forEach(slot => {
+      const key = slot.closest(".ib3d-post").dataset.key, o = avatarOpts(key); if (!o) return;
       let a = avatars[key];
       if (!a) {
         const host = document.createElement("div"); host.className = "ib3d-host";
@@ -144,11 +165,11 @@
   document.addEventListener("input", e => {
     const el = e.target; if (!el.dataset || !el.dataset.b) return;
     const box = el.closest("[data-draft]"); if (!box) return;
-    if (/^(ib\.|height$|weight$)/.test(el.dataset.b)) refresh(box.dataset.draft, true);
+    if (/^(ib\.|height$|weight$|posture\.)/.test(el.dataset.b)) refresh(box.dataset.draft, !el.dataset.b.startsWith("posture."));
   });
   // app.js re-renders by replacing HTML: put our parts back whenever an empty .ib-tools appears
   let queued = false;
-  new MutationObserver(() => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; if (document.querySelector(".ib-tools[data-key]:empty")) paint(); }); })
+  new MutationObserver(() => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; if (document.querySelector(".ib-tools[data-key]:empty") || [...document.querySelectorAll(".aform #bodymap")].some(m => !m.previousElementSibling?.classList.contains("ib3d-post"))) paint(); }); })
     .observe(document.body, { childList: true, subtree: true });
 
   const css = document.createElement("style");
@@ -176,6 +197,10 @@
   .ibseg.edit td{padding:3px 4px 3px 0}
   .ibseg.edit input{width:100%;min-width:64px}
   .ib3d-host{width:100%}
+  .post:has(.ib3d-post){grid-template-columns:minmax(260px,360px) minmax(0,1fr)}
+  @media (max-width:760px){.post:has(.ib3d-post){grid-template-columns:1fr}}
+  .ib3d-post+#bodymap{display:none}
+  .ib3d-post .meta{font-size:12px;margin:6px 0 10px}
   .ib3d .meta{font-size:12px;margin-top:6px}`;
   document.head.appendChild(css);
 })();

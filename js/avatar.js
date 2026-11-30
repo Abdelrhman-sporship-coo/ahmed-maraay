@@ -334,6 +334,17 @@
     const mat = new THREE.MeshPhysicalMaterial({ vertexColors: true, roughness: 0.48, metalness: 0, clearcoat: 0.25, clearcoatRoughness: 0.5, sheen: 0.4, sheenRoughness: 0.6, sheenColor: new THREE.Color(0xffffff) });
     const body = new THREE.Group(); scene.add(body);
     let meshObj = null, built = null, anchors = {};
+    const markGroup = new THREE.Group(); body.add(markGroup);
+    // posture marks: [{ p: [x, y, z], c: "#hex", s: 1..3 }] in body units (client's right = -x)
+    function drawMarks() {
+      markGroup.children.slice().forEach(m => { markGroup.remove(m); m.geometry.dispose(); m.material.dispose(); });
+      for (const m of o.marks || []) {
+        const col = new THREE.Color(m.c || "#e0a82e"), r = 0.007 + 0.0025 * (m.s || 1);
+        const dot = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14), new THREE.MeshBasicMaterial({ color: col }));
+        const halo = new THREE.Mesh(new THREE.SphereGeometry(r * 2.1, 20, 14), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.28, depthWrite: false }));
+        dot.position.set(...m.p); halo.position.set(...m.p); markGroup.add(halo, dot);
+      }
+    }
     let rotY = 0.35, rotTarget = rotY, tilt = 0.06, zoom = 1, auto = true, raf = 0, dead = false;
 
     function frame() {
@@ -418,9 +429,14 @@
       else if (b.dataset.view != null) { auto = false; const t = Number(b.dataset.view) * Math.PI / 180, base = Math.round(rotTarget / (2 * Math.PI)) * 2 * Math.PI; rotTarget = base - t; }
     });
     const ro = new ResizeObserver(() => frame()); ro.observe(el);
-    rebuild(); loop();
+    rebuild(); drawMarks(); loop();
     return {
-      update(next) { o = { ...o, ...next }; rebuild(); },
+      update(next) {
+        const shape = x => JSON.stringify({ ...x, marks: 0, onSex: 0 });
+        const before = shape(o); o = { ...o, ...next };
+        if (shape(o) !== before) rebuild();
+        drawMarks();
+      },
       snapshot() { renderer.render(scene, cam); return canvas.toDataURL("image/png"); },
       destroy() { dead = true; cancelAnimationFrame(raf); ro.disconnect(); renderer.dispose(); meshObj && meshObj.geometry.dispose(); el.innerHTML = ""; },
     };
