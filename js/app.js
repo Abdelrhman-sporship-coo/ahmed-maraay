@@ -455,7 +455,7 @@ const inp = (d, path, attrs = "") => `<input data-b="${esc(path)}" value="${esc(
 const fmt1 = v => v == null ? "—" : (Math.round(v * 10) / 10).toString();
 
 /* ---------- assessment model ---------- */
-const SEV = ["Normal", "Mild", "Moderate", "Severe"];
+const SEV = ["Fine", "At risk", "Problem", "Serious problem"];
 const POSTURE = [
   ["fhp", "Forward head posture", "Head & neck", "head"],
   ["headTilt", "Head tilt", "Head & neck", "head", 1],
@@ -483,6 +483,42 @@ const CIRC = [["neck", "Neck"], ["shoulders", "Shoulders"], ["chest", "Chest"], 
   ["thighR", "Thigh R"], ["thighL", "Thigh L"], ["calfR", "Calf R"], ["calfL", "Calf L"]];
 const INBODY = [["pbf", "Body fat", "%"], ["bfm", "Body fat mass", "kg"], ["smm", "Skeletal muscle mass", "kg"], ["vfl", "Visceral fat level", ""],
   ["bmr", "BMR", "kcal"], ["tbw", "Total body water", "L"], ["score", "InBody score", "/100"]];
+/* Weight section sliders: [path, label, unit, min, max, step, judge(value, data) -> 0 fine | 1 at risk | 2 problem | null] */
+const sexOfD = d => (d.ib?.sex === "f" || d.sex === "f") ? "f" : "m";
+const band = (v, ok, risk) => v == null ? null : (v >= ok[0] && v <= ok[1]) ? 0 : (v >= risk[0] && v <= risk[1]) ? 1 : 2;
+const WMETRICS = [
+  ["height", "Height", "cm", 120, 220, 0.5, null],
+  ["weight", "Weight", "kg", 30, 200, 0.1, null],
+  ["bmi", "BMI", "", 0, 0, 0, (v) => band(v, [18.5, 24.9], [17, 29.9]), true],
+  ["ib.pbf", "Body fat", "%", 3, 60, 0.1, (v, d) => sexOfD(d) === "f" ? band(v, [18, 28], [14, 33]) : band(v, [10, 20], [6, 25])],
+  ["ib.bfm", "Body fat mass", "kg", 1, 100, 0.1, null],
+  ["ib.smm", "Skeletal muscle mass", "kg", 10, 70, 0.1, (v, d) => { const w = num(d.weight); if (v == null || !w) return null; const r = v / w * 100; return sexOfD(d) === "f" ? (r >= 33 ? 0 : r >= 28 ? 1 : 2) : (r >= 40 ? 0 : r >= 35 ? 1 : 2); }],
+  ["ib.vfl", "Visceral fat level", "", 1, 20, 1, v => band(v, [1, 9], [10, 14])],
+  ["ib.bmr", "BMR", "kcal", 800, 3500, 10, null],
+  ["ib.tbw", "Total body water", "L", 15, 80, 0.1, (v, d) => { const w = num(d.weight); if (v == null || !w) return null; const r = v / w * 100; return r >= 50 && r <= 65 ? 0 : r >= 45 && r <= 70 ? 1 : 2; }],
+  ["ib.score", "InBody score", "/100", 30, 100, 1, v => v == null ? null : v >= 80 ? 0 : v >= 70 ? 1 : 2],
+];
+const JUDGE = [["Fine", "ok"], ["At risk", "risk"], ["Problem", "bad"]];
+const judgeHtml = j => j == null ? `<span class="jd">—</span>` : `<span class="jd ${JUDGE[j][1]}">${JUDGE[j][0]}</span>`;
+const fmtStep = (v, step) => v == null ? "" : step >= 1 ? String(Math.round(v)) : (Math.round(v * 10) / 10).toString();
+function metricVal(d, m) { return m[0] === "bmi" ? bmi(d) : num(getPath(d, m[0])); }
+function slider(d, m) {
+  const [path, label, unit, min, max, step, judge, calc] = m, v = metricVal(d.data, m), j = judge ? judge(v, d.data) : null;
+  if (calc) return `<div class="sl calc" data-m="${path}"><div class="slh"><b>${esc(label)}</b><span class="slv">${v == null ? "—" : fmt1(v)}</span>${judgeHtml(j)}</div><div class="slnote">Worked out from height and weight</div></div>`;
+  const pos = v == null ? (min + max) / 2 : Math.min(max, Math.max(min, v));
+  return `<div class="sl ${v == null ? "unset" : ""}" data-m="${path}">
+    <div class="slh"><b>${esc(label)}</b><span class="slv">${v == null ? "Not set" : esc(fmtStep(v, step)) + (unit ? " " + esc(unit) : "")}</span>${judge ? judgeHtml(j) : ""}</div>
+    <div class="slr"><button type="button" class="ib" data-act="nudge" data-dir="-1" aria-label="Less">−</button>
+      <input type="range" data-b="${path}" min="${min}" max="${max}" step="${step}" value="${pos}" aria-label="${esc(label)}">
+      <button type="button" class="ib" data-act="nudge" data-dir="1" aria-label="More">+</button></div></div>`;
+}
+function postureSlider(p, it) {
+  const v = valOf(p, it.k), s = vToSev(v), side = p[it.k]?.side || "";
+  return `<div class="psl s${s}" data-pk="${it.k}">
+    <div class="slh"><span class="pn">${esc(it.n)}</span><span class="jd p${s}">${SEV[s]}</span></div>
+    <div class="slr"><input type="range" class="prange" data-b="posture.${it.k}.v" min="0" max="100" step="1" value="${v}" aria-label="${esc(it.n)}: how much">
+      ${it.side ? `<span class="sidesw" role="group" aria-label="Side">${[["R", "R"], ["", "Both"], ["L", "L"]].map(([k, l]) => `<button type="button" data-act="pside" data-k="${it.k}" data-s="${k}" aria-pressed="${side === k}">${l}</button>`).join("")}</span>` : ""}</div></div>`;
+}
 const aDoc = (cid, st) => S.assessments[cid + "_" + st];
 /* A client can have any number of assessments. Doc id = <clientId>_<key>; old keys initial/re1/re2 still work.
    They're numbered 1, 2, 3… by date (then by when they were created). */
@@ -499,18 +535,22 @@ const serCol = i => SERIES[i % SERIES.length];
 function fold(k, title, summary, inner, tools = "", cls = "") {
   const open = !ui.closed[k];
   return `<section class="fsec fold ${cls} ${open ? "open" : ""}" data-fold="${esc(k)}">
-    <div class="fold-hw"><button type="button" class="fold-h" data-act="fold" data-k="${esc(k)}" aria-expanded="${open}"><span class="chev" aria-hidden="true"></span><h3>${title}</h3>${summary ? `<span class="fsum">${summary}</span>` : ""}</button>${tools}</div>
+    <div class="fold-hw"><button type="button" class="fold-h" data-act="fold" data-k="${esc(k)}" aria-expanded="${open}"><span class="chev" aria-hidden="true"></span><h3>${title}</h3><span class="fsum">${summary || ""}</span></button>${tools}</div>
     <div class="fold-b" ${open ? "" : "hidden"}>${inner}</div></section>`;
 }
 /* Assessment sections, in the order each trainer picks (saved in site/home.aorder) */
-const ASECTIONS = [["posture", "Posture"], ["meas", "Weight & body measurements"], ["ib", "InBody"], ["notes", "Notes"]];
+const ASECTIONS = [["posture", "Posture"], ["weight", "Weight & InBody"]];
 function aOrder() {
   const saved = Array.isArray(site().aorder) ? site().aorder.filter(k => ASECTIONS.some(x => x[0] === k)) : [];
   return [...new Set(saved.concat(ASECTIONS.map(x => x[0])))];
 }
 const orderBtns = (k, i, n) => `<span class="ordbtns"><button type="button" class="ib" data-act="aorder" data-k="${k}" data-dir="-1" aria-label="Move section up" title="Move up" ${i ? "" : "disabled"}>↑</button><button type="button" class="ib" data-act="aorder" data-k="${k}" data-dir="1" aria-label="Move section down" title="Move down" ${i < n - 1 ? "" : "disabled"}>↓</button></span>`;
-const sevOf = (p, k) => Number(p?.[k]?.sev) || 0;
-const postureScore = p => Math.round(100 - POSTURE.reduce((n, it) => n + sevOf(p, it.k), 0) / (POSTURE.length * 3) * 100);
+/* Posture items are a 0-100 slider (posture[k].v). sev 0-3 is derived from it and still saved for older screens and the 3D body. */
+const LEGACY_V = [0, 33, 67, 100];
+const vToSev = v => v < 17 ? 0 : v < 50 ? 1 : v < 84 ? 2 : 3;
+const valOf = (p, k) => { const x = p?.[k]; if (!x) return 0; const v = num(x.v); return v != null ? v : LEGACY_V[Number(x.sev) || 0] || 0; };
+const sevOf = (p, k) => vToSev(valOf(p, k));
+const postureScore = p => Math.round(100 - POSTURE.reduce((n, it) => n + valOf(p, it.k), 0) / POSTURE.length);
 const issueCount = p => POSTURE.filter(it => sevOf(p, it.k) > 0).length;
 const bmi = d => { const h = num(d.height), w = num(d.weight); return h && w ? w / ((h / 100) ** 2) : null; };
 function patterns(p) {
@@ -572,8 +612,9 @@ function assessmentForm(c, st) {
   const groups = [...new Set(POSTURE.map(x => x.g))];
   const b = bmi(d.data), fk = k => "a:" + st + ":" + k;
   const issues = issueCount(p);
-  const sumMeas = [d.data.weight && d.data.weight + " kg", b && "BMI " + fmt1(b), Object.values(d.data.m || {}).filter(Boolean).length && Object.values(d.data.m || {}).filter(Boolean).length + " measurements"].filter(Boolean).join(" · ");
-  const ib = d.data.ib || {}, sumIb = [ib.pbf && "Body fat " + ib.pbf + "%", ib.smm && "Muscle " + ib.smm + " kg", ib.file && "Sheet uploaded"].filter(Boolean).join(" · ");
+  const ib = d.data.ib || {};
+  const weightSummary = dd => { const bb = bmi(dd), ii = dd.ib || {}; return [dd.weight && dd.weight + " kg", bb && "BMI " + fmt1(bb), ii.pbf && "Fat " + ii.pbf + "%", ii.smm && "Muscle " + ii.smm + " kg"].filter(Boolean).join(" · "); };
+  ui.wsum = weightSummary;
   return `<div class="aform" data-draft="${esc(key)}">
     <div class="ahead">
       <div><div class="eyebrow">Assessment ${n}</div>
@@ -582,36 +623,20 @@ function assessmentForm(c, st) {
     </div>
     ${(() => { const order = aOrder(), secs = {
     posture: t => fold(fk("posture"), "Posture", `Score ${postureScore(p)} · ${issues ? issues + " issue" + (issues > 1 ? "s" : "") : "no issues"}`, `
+      <p class="slhelp">Drag each bar to show how much of it you see. Left = none, right = a lot. The label tells you if it's fine, a risk or a problem.</p>
       <div class="post">
         <div class="map"><div id="bodymap">${bodyMap(p)}</div>${bodyLegend}
           <div class="score"><b id="pscore">${postureScore(p)}</b><span>Posture score / 100</span></div>
           <div id="patterns">${patternsHtml(p)}</div></div>
-        <div class="ptable">${groups.map(g => { const its = POSTURE.filter(x => x.g === g), fl = its.filter(it => sevOf(p, it.k) > 0).length; return fold("pg:" + g, esc(g), fl ? fl + " flagged" : "", its.map(it => `
-          <div class="prow"><span>${esc(it.n)}</span>
-            <select data-b="posture.${it.k}.sev" aria-label="${esc(it.n)} severity">${SEV.map((s, i) => `<option value="${i}" ${sevOf(p, it.k) === i ? "selected" : ""}>${s}</option>`).join("")}</select>
-            ${it.side ? `<select data-b="posture.${it.k}.side" aria-label="${esc(it.n)} side">${[["", "Both"], ["R", "Right"], ["L", "Left"]].map(([v, l]) => `<option value="${v}" ${(p[it.k]?.side || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : `<span></span>`}
-          </div>`).join(""), "", "pgroup subfold"); }).join("")}
-          <label class="f">Posture notes<textarea data-b="pnotes" rows="3">${esc(d.data.pnotes || "")}</textarea></label>
+        <div class="ptable">${groups.map(g => { const its = POSTURE.filter(x => x.g === g), fl = its.filter(it => sevOf(p, it.k) > 0).length; return fold("pg:" + g, esc(g), fl ? fl + " flagged" : "", its.map(it => postureSlider(p, it)).join(""), "", "pgroup subfold"); }).join("")}
         </div>
       </div>
       <div class="photos">${fileThumb(d, "photos.front", "Front photo")}${fileThumb(d, "photos.side", "Side photo")}${fileThumb(d, "photos.back", "Back photo")}</div>`, t),
-    meas: t => fold(fk("meas"), "Weight & body measurements", sumMeas, `
-      <div class="fgrid">
-        <label class="f">Height (cm)${inp(d, "height", 'inputmode="decimal"')}</label>
-        <label class="f">Weight (kg)${inp(d, "weight", 'inputmode="decimal"')}</label>
-        <div class="f">BMI<output id="bmi">${b ? fmt1(b) : "—"}</output></div>
-      </div>
-      <h4 class="mini">Circumferences (cm)</h4>
-      <div class="fgrid">${CIRC.map(([k, l]) => `<label class="f">${esc(l)}${inp(d, "m." + k, 'inputmode="decimal"')}</label>`).join("")}</div>`, t),
-    ib: t => fold(fk("ib"), "InBody", sumIb, `
+    weight: t => fold(fk("weight"), "Weight & InBody", weightSummary(d.data), `
       <div class="ibwrap">
         <div>${fileThumb(d, "ib.file", "InBody sheet (photo or PDF)", "image/*,application/pdf")}<div class="ib-tools" data-key="${esc(key)}"></div></div>
-        <div class="fgrid" style="flex:1">
-          <label class="f">InBody date${inp(d, "ib.date", 'type="date"')}</label>
-          ${INBODY.map(([k, l, u]) => `<label class="f">${esc(l)}${u ? ` (${esc(u)})` : ""}${inp(d, "ib." + k, 'inputmode="decimal"')}</label>`).join("")}
-        </div>
-      </div>`, t),
-    notes: t => fold(fk("notes"), "Notes", d.data.notes ? esc(String(d.data.notes).slice(0, 60)) : "", `<label class="f">Notes for this assessment<textarea data-b="notes" rows="3">${esc(d.data.notes || "")}</textarea></label>`, t) };
+        <div class="slgrid" style="flex:1">${WMETRICS.map(m => slider(d, m)).join("")}</div>
+      </div>`, t) };
     return order.map((k, i) => secs[k] ? secs[k](orderBtns(k, i, order.length)) : "").join(""); })()}
     <div class="savebar">
       <span class="unsaved" ${d.dirty || !exists ? "" : "hidden"}>${exists ? "Unsaved changes" : "Not saved yet"}</span>
@@ -1319,13 +1344,29 @@ function onBind(e) {
   const d = ui.drafts[box.dataset.draft]; if (!d) return;
   setPath(d.data, el.dataset.b, el.value); d.dirty = true;
   box.querySelectorAll(".unsaved").forEach(u => u.hidden = false);
+  const pm = /^posture\.(\w+)\.v$/.exec(el.dataset.b);
+  if (pm) { const v = num(el.value) || 0, sv = vToSev(v); setPath(d.data, "posture." + pm[1] + ".sev", sv); const row = el.closest(".psl"); if (row) { row.className = "psl s" + sv; const j = row.querySelector(".jd"); j.className = "jd p" + sv; j.textContent = SEV[sv]; } }
+  if (el.type === "range" && !pm) refreshSliders(box, d);
   if (el.dataset.b.startsWith("posture.")) {
     const p = d.data.posture || {};
     const m = box.querySelector("#bodymap"); if (m) m.innerHTML = bodyMap(p);
     const sc = box.querySelector("#pscore"); if (sc) sc.textContent = postureScore(p);
     const pt = box.querySelector("#patterns"); if (pt) pt.innerHTML = patternsHtml(p);
+    // keep the folded headers' summaries in step with the selections
+    const ic = issueCount(p), ps = box.querySelector('[data-fold$=":posture"] > .fold-hw .fsum');
+    if (ps) ps.textContent = `Score ${postureScore(p)} · ${ic ? ic + " issue" + (ic > 1 ? "s" : "") : "no issues"}`;
+    box.querySelectorAll('[data-fold^="pg:"]').forEach(el => { const g = el.dataset.fold.slice(3), fl = POSTURE.filter(it => it.g === g && sevOf(p, it.k) > 0).length; const f = el.querySelector(":scope > .fold-hw .fsum"); if (f) f.textContent = fl ? fl + " flagged" : ""; });
   }
-  if (el.dataset.b === "height" || el.dataset.b === "weight") { const o = box.querySelector("#bmi"); if (o) { const v = bmi(d.data); o.textContent = v ? fmt1(v) : "—"; } }
+}
+function refreshSliders(box, d) {
+  for (const m of WMETRICS) {
+    const el = box.querySelector(`.sl[data-m="${m[0]}"]`); if (!el) continue;
+    const v = metricVal(d.data, m), j = m[6] ? m[6](v, d.data) : null;
+    el.classList.toggle("unset", v == null);
+    el.querySelector(".slv").textContent = v == null ? (m[7] ? "—" : "Not set") : m[7] ? fmt1(v) : fmtStep(v, m[5]) + (m[2] ? " " + m[2] : "");
+    const jd = el.querySelector(".jd"); if (jd) { const t = document.createElement("div"); t.innerHTML = judgeHtml(j); jd.replaceWith(t.firstChild); }
+  }
+  const ws = box.querySelector('[data-fold$=":weight"] > .fold-hw .fsum'); if (ws && ui.wsum) ws.textContent = ui.wsum(d.data);
 }
 document.addEventListener("input", onBind);
 document.addEventListener("change", async e => {
@@ -1398,6 +1439,8 @@ document.addEventListener("click", e => {
   else if (a === "save-assess") saveAssessment(b);
   else if (a === "rm-day") confirmThen(b, async () => editStructure(a, b));
   else if (["add-day", "add-ex", "rm-ex", "mv-ex", "dup-ex", "dup-day", "mv-day"].includes(a)) editStructure(a, b);
+  else if (a === "nudge") { const r = b.parentNode.querySelector("input[type=range]"); if (!r) return; const st = Number(r.step) || 1; const cur = b.closest(".sl").classList.contains("unset") ? (Number(r.min) + Number(r.max)) / 2 : Number(r.value); r.value = String(Math.round((cur + st * Number(b.dataset.dir)) / st) * st); r.dispatchEvent(new Event("input", { bubbles: true })); }
+  else if (a === "pside") { const box = b.closest("[data-draft]"), d = box && ui.drafts[box.dataset.draft]; if (!d) return; setPath(d.data, "posture." + b.dataset.k + ".side", b.dataset.s); d.dirty = true; b.parentNode.querySelectorAll("button").forEach(x => x.setAttribute("aria-pressed", x === b)); box.querySelectorAll(".unsaved").forEach(u => u.hidden = false); const m = box.querySelector("#bodymap"); if (m) m.innerHTML = bodyMap(d.data.posture || {}); }
   else if (a === "aorder") { const o = aOrder(), i = o.indexOf(b.dataset.k), k = i + Number(b.dataset.dir); if (i < 0 || k < 0 || k >= o.length) return; [o[i], o[k]] = [o[k], o[i]]; S.site = { ...S.site, aorder: o }; render(); S.db.doc("site/home").set({ ...site(), aorder: o }).catch(x => toast(x?.message || "Couldn't save the order.")); }
   else if (a === "add-assess") { const cid = b.dataset.client, st = "a" + Date.now().toString(36); ui.newAs[cid] = st; ui.ast[cid] = st; ui.tab[cid] = "assess"; render(); }
   else if (a === "pick-assess") { ui.ast[b.dataset.client] = b.dataset.st; render(); }
