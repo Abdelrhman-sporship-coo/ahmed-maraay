@@ -1,0 +1,26 @@
+<!doctype html>
+<html lang="en" style="--accent:#2F6BFF;--hot:#2F6BFF;--accent-ink:#fff">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>PT+ Admin</title>
+<meta name="description" content="PT+ platform admin">
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#0B0B0C">
+<link rel="icon" href="/img/icon.svg" type="image/svg+xml">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap">
+<link rel="stylesheet" href="/styles.css">
+</head>
+<body data-mode="admin">
+<header class="bar"><div class="wrap"><a class="ptbrand" href="/admin">PT<i>+</i> <small style="font-size:12px;color:var(--muted);letter-spacing:.1em">ADMIN</small></a><nav id="nav"></nav></div></header>
+<main id="app"></main>
+<div id="modal-root"></div>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-auth-compat.js"></script>
+<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
+<script src="/js/config.js"></script>
+<script src="/js/admin.js"></script>
+</body>
+</html>

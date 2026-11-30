@@ -1,38 +1,38 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" style="--accent:#2F6BFF;--hot:#2F6BFF;--accent-ink:#fff">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Ahmed Maraay · Personal Trainer</title>
-<meta name="description" content="Personal trainer at Fitness Time. Posture and body assessments, custom programs and measured results.">
+<title>PT+ · Coaching platform for personal trainers</title>
+<meta name="description" content="PT+ gives personal trainers their own website, client app and coaching dashboard.">
 <meta name="theme-color" content="#0B0B0C">
-<meta property="og:title" content="Ahmed Maraay · Personal Trainer">
-<meta property="og:description" content="Personal trainer at Fitness Time. Posture and body assessments, custom programs and measured results.">
-<meta property="og:image" content="img/hero.jpg">
-<link rel="icon" href="img/icon.svg" type="image/svg+xml">
+<link rel="icon" href="/img/icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap">
-<link rel="stylesheet" href="styles.css">
+<link rel="stylesheet" href="/styles.css">
+<script>
+// The old GitHub Pages address moved to PT+. Send visitors (and client logins) to Ahmed's new page.
+if (/github\.io$/.test(location.hostname)) location.replace("https://ptplus.web.app/ahmed" + location.hash);
+</script>
 </head>
-<body data-mode="site">
-
-<header class="bar">
-  <div class="wrap">
-    <a class="brand" href="#home"><span class="mono">AM</span><span class="bt"><b>Ahmed Maraay</b><small>Personal Trainer</small></span></a>
-    <nav id="nav"></nav>
-  </div>
-</header>
-<main id="app"></main>
-<footer><div class="wrap fwrap"><span class="brand"><span class="mono">AM</span><span class="bt"><b>Ahmed Maraay</b><small>Personal Trainer at Fitness Time</small></span></span><span>© <span id="yr"></span> Ahmed Maraay · <a class="flink" href="dashboard.html">Coach login</a></span></div></footer>
-<div id="modal-root"></div>
-<input type="file" id="filepick" accept="image/*" hidden>
-<datalist id="exlist"></datalist>
-
-<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-app-compat.js"></script>
-
-<script src="https://www.gstatic.com/firebasejs/10.12.5/firebase-firestore-compat.js"></script>
-<script src="js/config.js"></script>
-<script src="js/app.js"></script>
+<body data-mode="landing">
+<header class="bar"><div class="wrap"><a class="ptbrand" href="/">PT<i>+</i></a><nav><a href="/dashboard">Trainer login</a></nav></div></header>
+<main class="landing">
+  <section class="hero"><div class="wrap">
+    <div class="eyebrow">For personal trainers</div>
+    <h1>Your coaching,<br>one link.</h1>
+    <p class="lead">PT+ gives every trainer their own website, a client login with programs and progress, and a dashboard for clients, packages, assessments and workouts.</p>
+    <div class="cta"><a class="btn primary" href="/dashboard">Trainer login →</a></div>
+  </div></section>
+  <section class="block"><div class="wrap feat">
+    <div><b>Your own page</b><span>Your name, photos, colors and WhatsApp, at ptplus.web.app/you.</span></div>
+    <div><b>Client app</b><span>Clients log in with phone + PIN to see their program, sessions and progress.</span></div>
+    <div><b>Assessments</b><span>Posture checklist, measurements, InBody and re-assessments with charts.</span></div>
+    <div><b>Packages</b><span>Session counter, expiry dates and a full session log.</span></div>
+  </div></section>
+</main>
+<footer><div class="wrap fwrap"><span class="ptbrand">PT<i>+</i></span><span>© <span id="yr"></span> PT+</span></div></footer>
+<script>document.getElementById("yr").textContent = new Date().getFullYear();</script>
 </body>
 </html>

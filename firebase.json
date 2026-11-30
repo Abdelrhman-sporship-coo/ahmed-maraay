@@ -1,0 +1,17 @@
+{
+  "hosting": {
+    "site": "ptplus",
+    "public": ".",
+    "ignore": ["firebase.json", "firestore.rules", "README.md", ".firebaserc", "**/.*", "**/node_modules/**"],
+    "cleanUrls": true,
+    "trailingSlash": false,
+    "rewrites": [
+      { "source": "/dashboard", "destination": "/dashboard.html" },
+      { "source": "/admin", "destination": "/admin.html" },
+      { "source": "**", "destination": "/trainer.html" }
+    ],
+    "headers": [
+      { "source": "**/*.@(js|css|html)", "headers": [{ "key": "Cache-Control", "value": "no-cache" }] }
+    ]
+  }
+}
