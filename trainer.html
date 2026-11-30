@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-page="site">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
@@ -9,8 +9,31 @@
 <link rel="icon" href="/img/icon.svg" type="image/svg+xml">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
-<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&display=swap">
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700;800;900&family=Oswald:wght@500;700&family=Playfair+Display:wght@700;800&family=Poppins:wght@400;500;600;700&display=swap">
 <link rel="stylesheet" href="/styles.css">
+<script>
+/* Paint the trainer's last-seen colors before anything shows, so the page never flashes the default theme. */
+(function () {
+  var h = document.documentElement, slug = "";
+  try {
+    var q = new URLSearchParams(location.search).get("t");
+    slug = (q || location.pathname.split("/").filter(Boolean)[0] || "").toLowerCase();
+    if (/^(dashboard|admin)(\.html)?$/.test(slug)) slug = "";
+    if (!slug && h.getAttribute("data-page") === "dashboard") slug = localStorage.getItem("pt_theme_last") || "";
+    var t = JSON.parse(localStorage.getItem("pt_theme_" + slug) || "null");
+    var look = localStorage.getItem("pt_look_" + slug);
+    if (t && t.accent) {
+      h.style.setProperty("--accent", t.accent); h.style.setProperty("--hot", t.accent);
+      if (t.second) h.style.setProperty("--cream", t.second);
+      h.setAttribute("data-style", t.style || "bold");
+      look = look || t.look;
+      if (look === "light" || look === "dark") h.setAttribute("data-theme", look);
+    }
+  } catch (e) {}
+  h.classList.add("pt-loading");
+})();
+</script>
+
 </head>
 <body data-mode="site">
 

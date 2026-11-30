@@ -68,20 +68,44 @@ const DEFAULT_SITE = {
   years: "", clientsCount: "",
   specialties: "Fat loss, Muscle building, Posture correction, Strength training",
   phone: "", cc: "966", instagram: "", photoId: "",
-  accent: "#2F6BFF", second: "#E8EEF9", look: "dark"
+  accent: "#2F6BFF", second: "#E8EEF9", look: "dark", style: "bold"
 };
 const site = () => { const s = { ...DEFAULT_SITE, ...S.site }; if (!s.name) s.name = S.trainer?.name || "Your Name"; return s; };
 const coach = () => String(site().name).trim().split(/\s+/)[0] || "your coach";
 
 /* ---------- theme (each trainer picks colors and light/dark) ---------- */
+/* Page styles (fonts and shapes) and ready-made themes (style + colors + background) */
+const STYLES = [["bold", "Bold"], ["clean", "Clean"], ["classic", "Classic"], ["sport", "Sport"], ["soft", "Soft"]];
+const THEMES = [
+  { id: "bold", name: "Bold", style: "bold", accent: "#D6303A", second: "#F3E6CF", look: "dark" },
+  { id: "clean", name: "Clean", style: "clean", accent: "#2F6BFF", second: "#E8EEF9", look: "light" },
+  { id: "classic", name: "Classic", style: "classic", accent: "#C8A24A", second: "#F1E7CF", look: "dark" },
+  { id: "sport", name: "Sport", style: "sport", accent: "#F2C230", second: "#FFFFFF", look: "dark" },
+  { id: "soft", name: "Soft", style: "soft", accent: "#EC4899", second: "#FDE8F3", look: "light" },
+  { id: "fresh", name: "Fresh", style: "clean", accent: "#12A150", second: "#E3F4EA", look: "light" },
+];
+/* Home page sections, in the order the trainer picks; each can be hidden. */
+const SECTIONS = [["hero", "Top: name and main photo"], ["photos", "Moving photos"], ["coach", "What I coach"], ["how", "How every program works"], ["results", "Transformations"], ["contact", "WhatsApp / contact bar"]];
+function layout(s = site()) {
+  const saved = Array.isArray(s.layout) ? s.layout.filter(x => x && SECTIONS.some(([k]) => k === x.k)) : [];
+  const out = saved.map(x => ({ k: x.k, on: x.on !== false }));
+  for (const [k] of SECTIONS) if (!out.some(x => x.k === k)) out.push({ k, on: true });
+  return out;
+}
 const hexOk = h => /^#[0-9a-f]{6}$/i.test(h || "");
 const lum = h => { const n = parseInt(h.slice(1), 16), c = [n >> 16, (n >> 8) & 255, n & 255].map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * c[0] + .7152 * c[1] + .0722 * c[2]; };
 const inkOn = h => lum(h) > .35 ? "#111111" : "#FFFFFF";
-function applyTheme() {
-  const s = site(), r = document.documentElement.style, a = hexOk(s.accent) ? s.accent : DEFAULT_SITE.accent, c = hexOk(s.second) ? s.second : DEFAULT_SITE.second;
+const LOOK_KEY = () => "pt_look_" + (S.slug || "x");
+function applyTheme(over) {
+  // Until the trainer's own settings arrive, keep the cached theme the page opened with (no blue flash).
+  if (!over && !S.siteReady) return;
+  if (!over) { document.documentElement.classList.remove("pt-loading"); const c = site(); store.set("pt_theme_" + S.slug, JSON.stringify({ accent: c.accent, second: c.second, look: c.look, style: c.style })); store.set("pt_theme_last", S.slug); }
+  const s = { ...site(), ...(over || {}) }, r = document.documentElement.style, a = hexOk(s.accent) ? s.accent : DEFAULT_SITE.accent, c = hexOk(s.second) ? s.second : DEFAULT_SITE.second;
   r.setProperty("--accent", a); r.setProperty("--hot", a); r.setProperty("--accent-ink", inkOn(a));
   r.setProperty("--cream", c); r.setProperty("--cream-ink", inkOn(c) === "#111111" ? "#2A2118" : "#FFFFFF");
-  if (s.look === "light" || s.look === "dark") document.documentElement.dataset.theme = s.look; else delete document.documentElement.dataset.theme;
+  const look = (!over && store.get(LOOK_KEY())) || s.look;
+  if (look === "light" || look === "dark") document.documentElement.dataset.theme = look; else delete document.documentElement.dataset.theme;
+  document.documentElement.dataset.style = STYLES.some(x => x[0] === s.style) ? s.style : "bold";
   if (document.documentElement.dataset.theme !== "light") r.setProperty("--eyebrow", c); else r.removeProperty("--eyebrow");
   const ini = initials(s.name);
   document.querySelectorAll(".brand .mono").forEach(el => { el.textContent = ini; });
@@ -184,11 +208,12 @@ async function maybeUpload(fd, name, current) {
 
 /* ---------- views ---------- */
 function navHtml(view) {
+  const lookBtn = `<button class="ib lookbtn" data-act="look" aria-label="Switch light or dark" title="Light / dark">${document.documentElement.dataset.theme === "light" || (!document.documentElement.dataset.theme && matchMedia("(prefers-color-scheme: light)").matches) ? "☾" : "☀"}</button>`;
   const link = ([k, l]) => `<a href="#${k}" ${view === k || (k === "clients" && view.startsWith("client-")) ? 'aria-current="page"' : ""}>${l}</a>`;
-  if (MODE === "site") return [["home", "Home"], ["me", S.portal ? "My program" : "Client login"]].map(link).join("");
+  if (MODE === "site") return S.noTrainer ? "" : [["home", "Home"], ["me", S.portal ? "My program" : "Client login"]].map(link).join("") + lookBtn;
   if (!S.admin) return "";
   return [["home", "Home"], ["clients", "Clients"], ["bookings", "Packages"], ["templates", "Templates"]].map(link).join("")
-    + `<a href="${esc(siteUrl())}" target="_blank" rel="noopener">My website ↗</a>${S.isOwner ? `<a href="/admin">PT+ admin</a>` : ""}<button class="btn small" data-act="sign-out">Sign out</button>`;
+    + `<a href="${esc(siteUrl())}" target="_blank" rel="noopener">My website ↗</a>${lookBtn}<button class="btn small" data-act="sign-out">Sign out</button>`;
 }
 
 const DEFAULT_PHOTOS = [];
@@ -233,49 +258,44 @@ function homeView() {
   const trans = Object.values(S.transformations).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0));
   const reelEnt = reelList(), reelSrcs = reelEnt.map(photoSrc);
   const specs = String(s.specialties || "").split(",").map(x => x.trim()).filter(Boolean);
-  const stats = [
-    s.years && [s.years, "Years coaching"],
-    s.clientsCount && [s.clientsCount, "Clients trained"],
-    trans.length && [trans.length, "Transformations"],
-  ].filter(Boolean);
-  return `
-  <section class="hero"><div class="wrap hero-grid">
+  const lay = layout(s), shown = k => lay.some(x => x.k === k && x.on);
+  const sec = {
+    hero: () => `<section class="hero"><div class="wrap hero-grid">
     <div class="hero-copy">
       <div class="eyebrow">${esc(s.title)}</div>
       <h1 class="name">${esc(first)}${rest ? `<span>${esc(rest)}</span>` : ""}</h1>
       <p class="bio">${esc(s.bio)}</p>
-      <div class="cta"><button class="btn primary" data-act="goto" data-sec="contact">Book a session →</button><button class="btn" data-act="goto" data-sec="results">See results</button></div>
-      ${S.admin ? `<div class="row" style="margin-top:18px"><button class="btn small" data-act="edit-site">Edit profile</button><button class="btn small cream" data-act="site-photo">Change photo</button></div>` : ""}
+      <div class="cta">${shown("contact") ? `<button class="btn primary" data-act="goto" data-sec="contact">Book a session →</button>` : ""}${shown("results") ? `<button class="btn" data-act="goto" data-sec="results">See results</button>` : ""}</div>
     </div>
     <div class="hero-photo"><div class="photo">
       ${s.photoId ? img(s.photoId, s.name) : `<div class="ph"><span class="ph-ini">${esc(initials(s.name))}</span>${S.admin ? "<small>Tap Change photo to add yours</small>" : ""}</div>`}
       ${s.gym ? `<span class="tag">Trainer at ${esc(s.gym)}</span>` : ""}
     </div></div>
-  </div></section>
-  ${reelSrcs.length ? `<section class="reel" aria-label="Photos of ${esc(s.name)}">
-    <div class="reel-track" style="--dur:${Math.max(16, reelSrcs.length * 9)}s">${reelSrcs.concat(reelSrcs).map((src, k) => `<img src="${esc(src)}" ${dimg(reelEnt[k % reelEnt.length])} alt="${k < reelSrcs.length ? s.name + ", photo " + (k + 1) : ""}" ${k >= reelSrcs.length ? 'aria-hidden="true"' : ""} width="360" height="450" onerror="this.hidden=true">`).join("")}</div>
-  </section>` : ""}
-  ${S.admin ? `<div class="wrap reel-admin"><button class="btn small" data-act="manage-photos">Manage moving photos (${reelSrcs.length})</button></div>` : ""}
-  ${specs.length ? `<section class="block"><div class="wrap">
+  </div></section>`,
+    photos: () => (reelSrcs.length ? `<section class="reel" aria-label="Photos of ${esc(s.name)}" tabindex="0">
+    <div class="reel-track">${reelSrcs.concat(reelSrcs).map((src, k) => `<img src="${esc(src)}" ${dimg(reelEnt[k % reelEnt.length])} alt="${k < reelSrcs.length ? s.name + ", photo " + (k + 1) : ""}" ${k >= reelSrcs.length ? 'aria-hidden="true"' : ""} width="360" height="450" draggable="false" onerror="this.hidden=true">`).join("")}</div>
+  </section>` : "")
+      + (S.admin ? `<div class="wrap reel-admin"><button class="btn small" data-act="manage-photos">Manage moving photos (${reelSrcs.length})</button></div>` : ""),
+    coach: () => specs.length ? `<section class="block"><div class="wrap">
     <div class="head"><div><h2>What I coach</h2></div></div>
     <div class="svc">${specs.map(x => `<div>${esc(x)}</div>`).join("")}</div>
-  </div></section>` : ""}
-  <section class="block"><div class="wrap">
+  </div></section>` : "",
+    how: () => `<section class="block"><div class="wrap">
     <div class="head"><div><h2>How every program works</h2><p>Measured from day one, so you can see exactly what changed.</p></div></div>
     <ol class="steps">
       <li><b>Assess</b><span>Posture check, InBody scan, weight and body measurements to find your starting point.</span></li>
       <li><b>Train</b><span>A program built for your body and goal, with every session tracked in your package.</span></li>
       <li><b>Re-assess</b><span>Two re-assessments with side-by-side charts, so progress is shown in numbers, not guesses.</span></li>
     </ol>
-  </div></section>
-  <section class="block" id="results"><div class="wrap">
-    <div class="head"><div><h2>Transformations</h2><p>Real clients, real results. Tap a photo to see the story.</p></div>
+  </div></section>`,
+    results: () => `<section class="block" id="results"><div class="wrap">
+    <div class="head"><div><h2>Transformations</h2><p>Real clients, real results. Swipe to see more, tap a photo to see the story.</p></div>
       ${S.admin ? `<button class="btn primary" data-act="add-trans">Upload photos</button>` : ""}</div>
   </div>
-    ${trans.length ? `<div class="reel treel"><div class="reel-track" style="--dur:${Math.max(16, trans.length * 8)}s">${trans.concat(trans).map((t, k) => transCard(t, k >= trans.length)).join("")}</div></div>`
+    ${trans.length ? `<div class="reel treel" tabindex="0"><div class="reel-track">${trans.concat(trans).map((t, k) => transCard(t, k >= trans.length)).join("")}</div></div>`
       : `<div class="wrap"><div class="empty"><b>No transformations yet</b>${S.admin ? "Upload as many before-and-after photos as you like. Tap any photo later to add who it is, their age and how long it took." : "Check back soon."}</div></div>`}
-  </section>
-  <section class="block" id="contact"><div class="wrap">
+  </section>`,
+    contact: () => `<section class="block" id="contact"><div class="wrap">
     <div class="contactband">
       <div><h2>Ready to start?</h2><p>Message ${esc(coach())} to book your first assessment${s.gym ? " at " + esc(s.gym) : ""}.</p></div>
       <div class="clines">
@@ -284,7 +304,11 @@ function homeView() {
         ${!s.phone ? `<div class="cline"><div><small>Contact</small><b>${S.admin ? "Add a WhatsApp number in Edit profile" : "Ask for " + esc(coach()) + (s.gym ? " at " + esc(s.gym) : "")}</b></div></div>` : ""}
       </div>
     </div>
-  </div></section>`;
+  </div></section>`
+  };
+  const tools = S.admin ? `<div class="edbar"><div class="wrap row"><b>Your website</b><button class="btn small primary" data-act="design">Design page</button><button class="btn small" data-act="edit-site">Edit profile</button><button class="btn small" data-act="site-photo">Change main photo</button>
+    ${lay.some(x => !x.on) ? `<span class="meta">Hidden: ${lay.filter(x => !x.on).map(x => SECTIONS.find(([k]) => k === x.k)[1]).join(", ")}</span>` : ""}</div></div>` : "";
+  return tools + lay.filter(x => x.on).map(x => sec[x.k]()).join("\n");
 }
 function transCard(t, dup) {
   const meta = [t.name, t.age && "Age " + t.age, t.duration].filter(Boolean).join(" · ");
@@ -817,12 +841,15 @@ function statusNote() {
 }
 
 /* ---------- coach login ---------- */
+function stopLoading() { document.documentElement.classList.remove("pt-loading"); }
 function missingView() {
+  stopLoading();
   const off = S.noTrainer === "off";
   return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">PT+</div><h1>${off ? "Not available" : "Page not found"}</h1>
     <p class="meta">${off ? "This trainer's page is paused right now." : "There's no trainer at this address. Check the link you were sent."}</p></div></div></section>`;
 }
 function loginView() {
+  if (S.authReady) stopLoading();
   if (S.user && S.needVerify) return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">One last step</div><h1>Confirm your email</h1>
     <p class="meta">We sent a link to <b>${esc(S.user.email)}</b>. Open it, then come back and tap the button below. Check spam if you don't see it.</p>
     <div class="row" style="margin-top:14px"><button class="btn primary" data-act="verify-done">I confirmed it</button><button class="btn" data-act="verify-resend">Send again</button><button class="btn" data-act="sign-out">Sign out</button></div></div></div></section>`;
@@ -1021,7 +1048,7 @@ function portalView() {
 function render() {
   applyTheme();
   let view = (location.hash || "#home").slice(1) || "home";
-  if (MODE === "site") { if (S.noTrainer) view = "missing"; else if (view !== "me") view = "home"; }
+  if (MODE === "site") { if (S.noTrainer) view = "missing"; else if (!S.siteReady) view = "wait"; else if (view !== "me") view = "home"; }
   else if (!S.admin) view = "login";
   const app = document.getElementById("app");
   const keep = {}; app.querySelectorAll("form[id] input[id]").forEach(i => { keep[i.id] = i.type === "checkbox" ? i.checked : i.value; });
@@ -1030,7 +1057,8 @@ function render() {
   const focusSearch = document.activeElement?.id === "csearch";
   const ae = document.activeElement, fk = ae && ae.dataset && ae.dataset.b ? [ae.closest("[data-draft]")?.dataset.draft, ae.dataset.b, ae.selectionStart, ae.selectionEnd] : null;
   let html;
-  if (view === "missing") html = missingView();
+  if (view === "wait") html = "";
+  else if (view === "missing") html = missingView();
   else if (view === "login") html = loginView();
   else if (view === "me") html = portalView();
   else if (view === "clients") html = clientsView();
@@ -1053,6 +1081,35 @@ function filterClients(q) {
 
 /* ---------- actions ---------- */
 const SWATCHES = [["#D6303A", "#F3E6CF", "Red and cream"], ["#2F6BFF", "#E8EEF9", "Blue"], ["#12A150", "#E3F4EA", "Green"], ["#F28C28", "#FFF1E0", "Orange"], ["#7C4DFF", "#EEE8FF", "Purple"], ["#E0B03A", "#1E1E22", "Gold"], ["#0EA5A4", "#E0F6F5", "Teal"], ["#EC4899", "#FDE8F3", "Pink"]];
+function designPage() {
+  const s = site(), lay = layout(s), st = STYLES.some(x => x[0] === s.style) ? s.style : "bold";
+  const f = openModal({
+    title: "Design page", submit: "Save design",
+    body: `<p class="meta" style="color:var(--muted);margin:-4px 0 14px">Changes show on the page behind this box as you pick them.</p>
+      <h3 class="dh">Ready-made themes</h3>
+      <div class="themes">${THEMES.map(t => `<button type="button" class="theme" data-act="pick-theme" data-id="${t.id}" data-style="${t.style}" style="--a:${t.accent};--c:${t.second};--tb:${t.look === "light" ? "#F6F4F0" : "#111113"};--ti:${t.look === "light" ? "#141414" : "#F5F5F4"}"><span class="tprev"><i></i><b>Aa</b><em></em></span><span>${t.name}</span></button>`).join("")}</div>
+      <h3 class="dh">Style</h3>
+      <div class="seg">${STYLES.map(([v, l]) => `<label><input type="radio" name="style" value="${v}" ${st === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      <h3 class="dh">Colors</h3><div class="swatches">${SWATCHES.map(([a, c, n]) => `<button type="button" class="sw" data-act="pick-sw" data-a="${a}" data-c="${c}" title="${n}" aria-label="${n}" style="--a:${a};--c:${c}"></button>`).join("")}</div>
+      <div class="two">${field("accent", "Main color", hexOk(s.accent) ? s.accent : DEFAULT_SITE.accent, "color")}${field("second", "Second color", hexOk(s.second) ? s.second : DEFAULT_SITE.second, "color")}</div>
+      <h3 class="dh">Light or dark</h3>
+      <div class="seg">${[["dark", "Dark"], ["light", "Light"], ["auto", "Follow the visitor's phone"]].map(([v, l]) => `<label><input type="radio" name="look" value="${v}" ${(s.look || "dark") === v ? "checked" : ""}><span>${l}</span></label>`).join("")}</div>
+      <p class="meta" style="font-size:13px;color:var(--muted)">Visitors can still switch with the ☀ / ☾ button at the top.</p>
+      <h3 class="dh">Sections and order</h3>
+      <ol class="seclist" id="seclist">${lay.map(x => `<li data-k="${x.k}"><label><input type="checkbox" ${x.on ? "checked" : ""}> ${esc(SECTIONS.find(([k]) => k === x.k)[1])}</label>
+        <span><button type="button" class="ib" data-act="sec-move" data-dir="-1" aria-label="Move up">↑</button><button type="button" class="ib" data-act="sec-move" data-dir="1" aria-label="Move down">↓</button></span></li>`).join("")}</ol>`,
+    onSubmit: async (fd, form) => {
+      const d = { ...site(), style: String(fd.get("style") || "bold"), accent: String(fd.get("accent")), second: String(fd.get("second")), look: String(fd.get("look") || "dark") };
+      d.layout = [...form.querySelectorAll("#seclist li")].map(li => ({ k: li.dataset.k, on: li.querySelector("input").checked }));
+      if (!d.layout.some(x => x.on)) throw new Error("Keep at least one section showing.");
+      await S.db.doc("site/home").set(d); S.site = d; store.del(LOOK_KEY()); render(); toast("Design saved");
+    }
+  });
+  const form = document.getElementById("mform");
+  const preview = () => { const fd = new FormData(form); applyTheme({ style: fd.get("style"), accent: fd.get("accent"), second: fd.get("second"), look: fd.get("look") }); };
+  form.addEventListener("input", preview); form.addEventListener("change", preview);
+  form.querySelector("#mcancel").addEventListener("click", () => applyTheme());
+}
 function editSite() {
   const s = site();
   openModal({
@@ -1062,13 +1119,10 @@ function editSite() {
       + field("specialties", "Specialties (comma separated)", s.specialties)
       + field("gym", "Gym or studio (optional)", s.gym, "text", 'placeholder="e.g. the gym you train at"')
       + `<div class="two">${field("phone", "Phone / WhatsApp", s.phone, "tel", 'placeholder="e.g. +966 5x xxx xxxx"')}${field("cc", "Country code", s.cc, "text", 'inputmode="numeric" maxlength="4" placeholder="966"')}</div>`
-      + `<p class="meta" style="font-size:13px;color:var(--muted);margin-top:-6px">The country code is added to any phone typed without one, so WhatsApp buttons always work. Saudi Arabia 966, Egypt 20, UAE 971.</p>`
-      + `<h3 style="margin:18px 0 10px;font-size:15px">Colors</h3><div class="swatches">${SWATCHES.map(([a, c, n]) => `<button type="button" class="sw" data-act="pick-sw" data-a="${a}" data-c="${c}" title="${n}" aria-label="${n}" style="--a:${a};--c:${c}"></button>`).join("")}</div>`
-      + `<div class="two">${field("accent", "Main color", hexOk(s.accent) ? s.accent : DEFAULT_SITE.accent, "color")}${field("second", "Second color", hexOk(s.second) ? s.second : DEFAULT_SITE.second, "color")}</div>`
-      + `<div class="field"><label for="f-look">Background</label><select id="f-look" name="look">${[["dark", "Dark"], ["light", "Light"], ["auto", "Follow the visitor's phone"]].map(([v, l]) => `<option value="${v}" ${s.look === v ? "selected" : ""}>${l}</option>`).join("")}</select></div>`,
+      + `<p class="meta" style="font-size:13px;color:var(--muted);margin-top:-6px">The country code is added to any phone typed without one, so WhatsApp buttons always work. Saudi Arabia 966, Egypt 20, UAE 971.</p>`,
     onSubmit: async fd => {
       const d = { ...site() };
-      for (const k of ["name", "title", "gym", "bio", "years", "clientsCount", "specialties", "phone", "cc", "instagram", "accent", "second", "look"]) d[k] = String(fd.get(k) || "").trim();
+      for (const k of ["name", "title", "gym", "bio", "years", "clientsCount", "specialties", "phone", "cc", "instagram"]) d[k] = String(fd.get(k) || "").trim();
       d.cc = d.cc.replace(/\D/g, "") || "966";
       if (!d.name) throw new Error("Add a name.");
       await S.db.doc("site/home").set(d); toast("Profile saved");
@@ -1253,13 +1307,17 @@ document.addEventListener("click", e => {
   if (a === "portal-out") { closePortal(); location.hash = "#me"; return; }
   if (a === "sign-out") { firebase.auth().signOut(); return; }
   if (a === "reset-pass") { resetPass(); return; }
-  if (a === "pick-sw") { const f = b.closest("form"); f.querySelector("[name=accent]").value = b.dataset.a; f.querySelector("[name=second]").value = b.dataset.c; return; }
+  if (a === "pick-sw") { const f = b.closest("form"); f.querySelector("[name=accent]").value = b.dataset.a; f.querySelector("[name=second]").value = b.dataset.c; f.dispatchEvent(new Event("change")); return; }
+  if (a === "pick-theme") { const f = b.closest("form"), t = THEMES.find(x => x.id === b.dataset.id); if (!t) return; f.querySelector("[name=accent]").value = t.accent; f.querySelector("[name=second]").value = t.second; f.querySelector(`[name=style][value="${t.style}"]`).checked = true; f.querySelector(`[name=look][value="${t.look}"]`).checked = true; f.dispatchEvent(new Event("change")); return; }
+  if (a === "sec-move") { const li = b.closest("li"), dir = +b.dataset.dir; if (dir < 0 && li.previousElementSibling) li.parentNode.insertBefore(li, li.previousElementSibling); else if (dir > 0 && li.nextElementSibling) li.parentNode.insertBefore(li.nextElementSibling, li); b.focus(); return; }
+  if (a === "look") { const cur = document.documentElement.dataset.theme || (matchMedia("(prefers-color-scheme: light)").matches ? "light" : "dark"); store.set(LOOK_KEY(), cur === "light" ? "dark" : "light"); render(); return; }
   if (a === "verify-resend") { S.user?.sendEmailVerification().then(() => toast("Email sent. Check your inbox and spam."), x => toast(x?.code === "auth/too-many-requests" ? "Wait a minute, then try again." : "Couldn't send the email.")); return; }
   if (a === "verify-done") { checkVerified(b); return; }
   if (a === "show-signup") { e.preventDefault(); ui.signup = !ui.signup; render(); return; }
   if (a === "copy") { const v = b.dataset.v; try { navigator.clipboard.writeText(v).then(() => toast("Copied"), () => toast(v)); } catch { toast(v); } return; }
   if (!S.db || !S.admin) { if (!S.db) toast("The database isn't connected yet."); return; }
   if (a === "edit-site") editSite();
+  else if (a === "design") designPage();
   else if (a === "site-photo") changeSitePhoto();
   else if (a === "manage-photos") photosPanel();
   else if (a === "close-panel") document.getElementById("modal-root").innerHTML = "";
@@ -1299,6 +1357,39 @@ document.addEventListener("submit", e => {
   if (e.target.id === "loginform") { e.preventDefault(); doLogin(e.target); }
   else if (e.target.id === "portalform") { e.preventDefault(); doPortalLogin(e.target); }
 });
+/* ---------- moving strips: auto-scroll, plus swipe (touch) and drag (mouse) left or right ---------- */
+const still = matchMedia("(prefers-reduced-motion: reduce)");
+let reelLast = 0;
+function reelTick(t) {
+  const dt = Math.min(64, t - (reelLast || t)); reelLast = t;
+  document.querySelectorAll(".reel").forEach(r => {
+    const half = r.firstElementChild ? r.firstElementChild.scrollWidth / 2 : 0;
+    if (!half || half <= r.clientWidth / 2) return;
+    if (r._pos == null) { r._pos = r.scrollLeft; r._seen = r.scrollLeft; }
+    if (Math.abs(r.scrollLeft - r._seen) > 1) r._pos = r.scrollLeft;          // the visitor moved it
+    const paused = r._hold || (r._hover && !r._drag) || still.matches || Date.now() < (r._wait || 0);
+    if (!paused) r._pos += dt * 0.045;
+    if (r._pos >= half) r._pos -= half; else if (r._pos < 1 && !r._drag) r._pos += half;
+    if (Math.abs(r.scrollLeft - r._pos) >= 0.5) r.scrollLeft = r._pos;
+    r._seen = r.scrollLeft;
+  });
+  requestAnimationFrame(reelTick);
+}
+requestAnimationFrame(reelTick);
+const reelOf = e => e.target.closest && e.target.closest(".reel");
+document.addEventListener("pointerover", e => { const r = reelOf(e); if (r && e.pointerType === "mouse") r._hover = true; });
+document.addEventListener("pointerout", e => { const r = reelOf(e); if (r && e.pointerType === "mouse" && !r.contains(e.relatedTarget)) r._hover = false; });
+document.addEventListener("touchstart", e => { const r = reelOf(e); if (r) r._hold = true; }, { passive: true });
+document.addEventListener("touchend", e => { document.querySelectorAll(".reel").forEach(r => { if (r._hold) { r._hold = false; r._wait = Date.now() + 2500; } }); }, { passive: true });
+document.addEventListener("pointerdown", e => {
+  const r = reelOf(e); if (!r || e.pointerType !== "mouse" || e.button !== 0) return;
+  r._drag = { x: e.clientX, left: r.scrollLeft, moved: false }; r.classList.add("dragging"); e.preventDefault();
+  const move = ev => { const d = ev.clientX - r._drag.x; if (Math.abs(d) > 5) r._drag.moved = true; const half = r.firstElementChild.scrollWidth / 2; let L = r._drag.left - d; if (L < 1) { L += half; r._drag.left += half; } else if (L >= half) { L -= half; r._drag.left -= half; } r.scrollLeft = L; r._pos = L; r._seen = r.scrollLeft; };
+  const up = () => { document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); r.classList.remove("dragging"); const moved = r._drag.moved; r._drag = null; r._wait = Date.now() + 1500; if (moved) r._eatClick = true; setTimeout(() => { r._eatClick = false; }, 50); };
+  document.addEventListener("pointermove", move); document.addEventListener("pointerup", up);
+});
+document.addEventListener("click", e => { const r = reelOf(e); if (r && r._eatClick) { e.stopPropagation(); e.preventDefault(); r._eatClick = false; } }, true);
+document.addEventListener("keydown", e => { const r = reelOf(e); if (r && (e.key === "ArrowRight" || e.key === "ArrowLeft")) { r._pos = r.scrollLeft + (e.key === "ArrowRight" ? 300 : -300); r._wait = Date.now() + 3000; } });
 window.addEventListener("hashchange", () => { render(); window.scrollTo(0, 0); });
 
 /* ---------- data ---------- */
@@ -1344,10 +1435,11 @@ function subscribe() {
   const done = k => { seen.add(k); if (seen.size >= (S.admin ? 7 : 2)) { S.loaded = true; clearTimeout(timer); } };
   const onErr = k => e => {
     console.warn(k, e?.code);
+    if (k === "site") S.siteReady = true;
     if (MODE === "dashboard" && e?.code === "permission-denied" && k !== "site" && k !== "t") { if (!S.denied) { S.denied = true; store.set("am_denied", "1"); firebase.auth().signOut(); } return; }
     done(k); render();
   };
-  S.db.doc("site/home").onSnapshot(snap => { S.site = snap.exists ? snap.data() : {}; if (!snap.metadata.fromCache) done("site"); render(); }, onErr("site"));
+  S.db.doc("site/home").onSnapshot(snap => { S.site = snap.exists ? snap.data() : {}; S.siteReady = true; if (!snap.metadata.fromCache) done("site"); render(); }, onErr("site"));
   S.db.collection("transformations").onSnapshot(snap => {
     S.transformations = Object.fromEntries(snap.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
     if (!snap.metadata.fromCache) done("t"); render();
@@ -1372,7 +1464,7 @@ document.getElementById("exlist").innerHTML = EXERCISES.map(n => `<option value=
 render();
 (async () => {
   const cfg = window.FIREBASE_CONFIG;
-  if (!window.firebase || !cfg || !cfg.apiKey || /PASTE/i.test(cfg.apiKey)) { S.noConfig = true; S.authReady = true; render(); return; }
+  if (!window.firebase || !cfg || !cfg.apiKey || /PASTE/i.test(cfg.apiKey)) { S.noConfig = true; S.authReady = true; S.siteReady = true; render(); return; }
   firebase.initializeApp(cfg);
   S.fs = firebase.firestore();
   try { S.fs.settings({ ignoreUndefinedProperties: true }); } catch {}
