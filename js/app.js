@@ -496,12 +496,19 @@ const assessNo = (cid, st) => { const i = assessList(cid).findIndex(d => stOf(d,
 const SERIES = ["var(--s1)", "var(--s2)", "var(--s3)", "#A35CF0", "#E0A82E", "#E5527A", "#5B8DEF", "#2FB37A"];
 const serCol = i => SERIES[i % SERIES.length];
 /* collapsible block used by the assessment form and workout days */
-function fold(k, title, summary, inner, extra = "") {
+function fold(k, title, summary, inner, tools = "", cls = "") {
   const open = !ui.closed[k];
-  return `<section class="fsec fold ${open ? "open" : ""}" data-fold="${esc(k)}" ${extra}>
-    <button type="button" class="fold-h" data-act="fold" data-k="${esc(k)}" aria-expanded="${open}"><span class="chev" aria-hidden="true"></span><h3>${title}</h3>${summary ? `<span class="fsum">${summary}</span>` : ""}</button>
+  return `<section class="fsec fold ${cls} ${open ? "open" : ""}" data-fold="${esc(k)}">
+    <div class="fold-hw"><button type="button" class="fold-h" data-act="fold" data-k="${esc(k)}" aria-expanded="${open}"><span class="chev" aria-hidden="true"></span><h3>${title}</h3>${summary ? `<span class="fsum">${summary}</span>` : ""}</button>${tools}</div>
     <div class="fold-b" ${open ? "" : "hidden"}>${inner}</div></section>`;
 }
+/* Assessment sections, in the order each trainer picks (saved in site/home.aorder) */
+const ASECTIONS = [["posture", "Posture"], ["meas", "Weight & body measurements"], ["ib", "InBody"], ["notes", "Notes"]];
+function aOrder() {
+  const saved = Array.isArray(site().aorder) ? site().aorder.filter(k => ASECTIONS.some(x => x[0] === k)) : [];
+  return [...new Set(saved.concat(ASECTIONS.map(x => x[0])))];
+}
+const orderBtns = (k, i, n) => `<span class="ordbtns"><button type="button" class="ib" data-act="aorder" data-k="${k}" data-dir="-1" aria-label="Move section up" title="Move up" ${i ? "" : "disabled"}>↑</button><button type="button" class="ib" data-act="aorder" data-k="${k}" data-dir="1" aria-label="Move section down" title="Move down" ${i < n - 1 ? "" : "disabled"}>↓</button></span>`;
 const sevOf = (p, k) => Number(p?.[k]?.sev) || 0;
 const postureScore = p => Math.round(100 - POSTURE.reduce((n, it) => n + sevOf(p, it.k), 0) / (POSTURE.length * 3) * 100);
 const issueCount = p => POSTURE.filter(it => sevOf(p, it.k) > 0).length;
@@ -573,37 +580,39 @@ function assessmentForm(c, st) {
         <label class="adate">Date ${inp(d, "date", 'type="date"')}</label></div>
       <div class="row"><button class="btn small" data-act="fold-all" data-open="1">Expand all</button><button class="btn small" data-act="fold-all" data-open="0">Collapse all</button></div>
     </div>
-    ${fold(fk("posture"), "Posture", `Score ${postureScore(p)} · ${issues ? issues + " issue" + (issues > 1 ? "s" : "") : "no issues"}`, `
+    ${(() => { const order = aOrder(), secs = {
+    posture: t => fold(fk("posture"), "Posture", `Score ${postureScore(p)} · ${issues ? issues + " issue" + (issues > 1 ? "s" : "") : "no issues"}`, `
       <div class="post">
         <div class="map"><div id="bodymap">${bodyMap(p)}</div>${bodyLegend}
           <div class="score"><b id="pscore">${postureScore(p)}</b><span>Posture score / 100</span></div>
           <div id="patterns">${patternsHtml(p)}</div></div>
-        <div class="ptable">${groups.map(g => `<div class="pgroup"><h4>${esc(g)}</h4>${POSTURE.filter(x => x.g === g).map(it => `
+        <div class="ptable">${groups.map(g => { const its = POSTURE.filter(x => x.g === g), fl = its.filter(it => sevOf(p, it.k) > 0).length; return fold("pg:" + g, esc(g), fl ? fl + " flagged" : "", its.map(it => `
           <div class="prow"><span>${esc(it.n)}</span>
             <select data-b="posture.${it.k}.sev" aria-label="${esc(it.n)} severity">${SEV.map((s, i) => `<option value="${i}" ${sevOf(p, it.k) === i ? "selected" : ""}>${s}</option>`).join("")}</select>
             ${it.side ? `<select data-b="posture.${it.k}.side" aria-label="${esc(it.n)} side">${[["", "Both"], ["R", "Right"], ["L", "Left"]].map(([v, l]) => `<option value="${v}" ${(p[it.k]?.side || "") === v ? "selected" : ""}>${l}</option>`).join("")}</select>` : `<span></span>`}
-          </div>`).join("")}</div>`).join("")}
+          </div>`).join(""), "", "pgroup subfold"); }).join("")}
           <label class="f">Posture notes<textarea data-b="pnotes" rows="3">${esc(d.data.pnotes || "")}</textarea></label>
         </div>
       </div>
-      <div class="photos">${fileThumb(d, "photos.front", "Front photo")}${fileThumb(d, "photos.side", "Side photo")}${fileThumb(d, "photos.back", "Back photo")}</div>`)}
-    ${fold(fk("meas"), "Weight & body measurements", sumMeas, `
+      <div class="photos">${fileThumb(d, "photos.front", "Front photo")}${fileThumb(d, "photos.side", "Side photo")}${fileThumb(d, "photos.back", "Back photo")}</div>`, t),
+    meas: t => fold(fk("meas"), "Weight & body measurements", sumMeas, `
       <div class="fgrid">
         <label class="f">Height (cm)${inp(d, "height", 'inputmode="decimal"')}</label>
         <label class="f">Weight (kg)${inp(d, "weight", 'inputmode="decimal"')}</label>
         <div class="f">BMI<output id="bmi">${b ? fmt1(b) : "—"}</output></div>
       </div>
       <h4 class="mini">Circumferences (cm)</h4>
-      <div class="fgrid">${CIRC.map(([k, l]) => `<label class="f">${esc(l)}${inp(d, "m." + k, 'inputmode="decimal"')}</label>`).join("")}</div>`)}
-    ${fold(fk("ib"), "InBody", sumIb, `
+      <div class="fgrid">${CIRC.map(([k, l]) => `<label class="f">${esc(l)}${inp(d, "m." + k, 'inputmode="decimal"')}</label>`).join("")}</div>`, t),
+    ib: t => fold(fk("ib"), "InBody", sumIb, `
       <div class="ibwrap">
         <div>${fileThumb(d, "ib.file", "InBody sheet (photo or PDF)", "image/*,application/pdf")}<div class="ib-tools" data-key="${esc(key)}"></div></div>
         <div class="fgrid" style="flex:1">
           <label class="f">InBody date${inp(d, "ib.date", 'type="date"')}</label>
           ${INBODY.map(([k, l, u]) => `<label class="f">${esc(l)}${u ? ` (${esc(u)})` : ""}${inp(d, "ib." + k, 'inputmode="decimal"')}</label>`).join("")}
         </div>
-      </div>`)}
-    ${fold(fk("notes"), "Notes", d.data.notes ? esc(String(d.data.notes).slice(0, 60)) : "", `<label class="f">Notes for this assessment<textarea data-b="notes" rows="3">${esc(d.data.notes || "")}</textarea></label>`)}
+      </div>`, t),
+    notes: t => fold(fk("notes"), "Notes", d.data.notes ? esc(String(d.data.notes).slice(0, 60)) : "", `<label class="f">Notes for this assessment<textarea data-b="notes" rows="3">${esc(d.data.notes || "")}</textarea></label>`, t) };
+    return order.map((k, i) => secs[k] ? secs[k](orderBtns(k, i, order.length)) : "").join(""); })()}
     <div class="savebar">
       <span class="unsaved" ${d.dirty || !exists ? "" : "hidden"}>${exists ? "Unsaved changes" : "Not saved yet"}</span>
       ${exists && aDoc(c.id, st).updatedAt ? `<span class="meta">Last saved ${esc(new Date(aDoc(c.id, st).updatedAt || 0).toLocaleString())}</span>` : ""}
@@ -1357,7 +1366,7 @@ document.addEventListener("click", e => {
   if (a === "sign-out") { firebase.auth().signOut(); return; }
   if (a === "reset-pass") { resetPass(); return; }
   if (a === "fold") { setFold(b.closest("[data-fold]"), !!ui.closed[b.dataset.k]); return; }
-  if (a === "fold-all" || a === "fold-days") { const box = b.closest(a === "fold-all" ? ".aform" : ".peditor"); box.querySelectorAll(a === "fold-all" ? ".fold" : ".pday").forEach(el => setFold(el, b.dataset.open === "1")); return; }
+  if (a === "fold-all" || a === "fold-days") { const box = b.closest(a === "fold-all" ? ".aform" : ".peditor"); box.querySelectorAll(a === "fold-all" ? ".fold:not(.subfold)" : ".pday").forEach(el => setFold(el, b.dataset.open === "1")); return; }
   if (a === "pick-sw") { const f = b.closest("form"); f.querySelector("[name=accent]").value = b.dataset.a; f.querySelector("[name=second]").value = b.dataset.c; f.dispatchEvent(new Event("change")); return; }
   if (a === "pick-theme") { const f = b.closest("form"), t = THEMES.find(x => x.id === b.dataset.id); if (!t) return; f.querySelector("[name=accent]").value = t.accent; f.querySelector("[name=second]").value = t.second; f.querySelector(`[name=style][value="${t.style}"]`).checked = true; f.querySelector(`[name=look][value="${t.look}"]`).checked = true; f.dispatchEvent(new Event("change")); return; }
   if (a === "sec-move") { const li = b.closest("li"), dir = +b.dataset.dir; if (dir < 0 && li.previousElementSibling) li.parentNode.insertBefore(li, li.previousElementSibling); else if (dir > 0 && li.nextElementSibling) li.parentNode.insertBefore(li.nextElementSibling, li); b.focus(); return; }
@@ -1389,6 +1398,7 @@ document.addEventListener("click", e => {
   else if (a === "save-assess") saveAssessment(b);
   else if (a === "rm-day") confirmThen(b, async () => editStructure(a, b));
   else if (["add-day", "add-ex", "rm-ex", "mv-ex", "dup-ex", "dup-day", "mv-day"].includes(a)) editStructure(a, b);
+  else if (a === "aorder") { const o = aOrder(), i = o.indexOf(b.dataset.k), k = i + Number(b.dataset.dir); if (i < 0 || k < 0 || k >= o.length) return; [o[i], o[k]] = [o[k], o[i]]; S.site = { ...S.site, aorder: o }; render(); S.db.doc("site/home").set({ ...site(), aorder: o }).catch(x => toast(x?.message || "Couldn't save the order.")); }
   else if (a === "add-assess") { const cid = b.dataset.client, st = "a" + Date.now().toString(36); ui.newAs[cid] = st; ui.ast[cid] = st; ui.tab[cid] = "assess"; render(); }
   else if (a === "pick-assess") { ui.ast[b.dataset.client] = b.dataset.st; render(); }
   else if (a === "cancel-assess") { delete ui.drafts[b.dataset.key]; delete ui.newAs[b.dataset.client]; delete ui.ast[b.dataset.client]; render(); }
@@ -1419,7 +1429,7 @@ function setFold(el, open) {
   if (open) delete ui.closed[k]; else ui.closed[k] = 1;
   el.classList.toggle("open", open);
   const body = el.querySelector(":scope > .fold-b"); if (body) body.hidden = !open;
-  el.querySelectorAll(':scope > .fold-h, :scope > .pdhead > .chevb').forEach(h => h.setAttribute("aria-expanded", open));
+  el.querySelectorAll(':scope > .fold-hw > .fold-h, :scope > .pdhead > .chevb').forEach(h => h.setAttribute("aria-expanded", open));
 }
 /* ---------- drag to reorder exercises (also between days) and days, with mouse or finger ---------- */
 document.addEventListener("pointerdown", e => {
