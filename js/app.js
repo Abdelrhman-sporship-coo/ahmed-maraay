@@ -97,6 +97,9 @@ const lum = h => { const n = parseInt(h.slice(1), 16), c = [n >> 16, (n >> 8) & 
 const inkOn = h => lum(h) > .35 ? "#111111" : "#FFFFFF";
 const LOOK_KEY = () => "pt_look_" + (S.slug || "x");
 function applyTheme(over) {
+  // Until the trainer's own settings arrive, keep the cached theme the page opened with (no blue flash).
+  if (!over && !S.siteReady) return;
+  if (!over) { document.documentElement.classList.remove("pt-loading"); const c = site(); store.set("pt_theme_" + S.slug, JSON.stringify({ accent: c.accent, second: c.second, look: c.look, style: c.style })); store.set("pt_theme_last", S.slug); }
   const s = { ...site(), ...(over || {}) }, r = document.documentElement.style, a = hexOk(s.accent) ? s.accent : DEFAULT_SITE.accent, c = hexOk(s.second) ? s.second : DEFAULT_SITE.second;
   r.setProperty("--accent", a); r.setProperty("--hot", a); r.setProperty("--accent-ink", inkOn(a));
   r.setProperty("--cream", c); r.setProperty("--cream-ink", inkOn(c) === "#111111" ? "#2A2118" : "#FFFFFF");
@@ -838,12 +841,15 @@ function statusNote() {
 }
 
 /* ---------- coach login ---------- */
+function stopLoading() { document.documentElement.classList.remove("pt-loading"); }
 function missingView() {
+  stopLoading();
   const off = S.noTrainer === "off";
   return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">PT+</div><h1>${off ? "Not available" : "Page not found"}</h1>
     <p class="meta">${off ? "This trainer's page is paused right now." : "There's no trainer at this address. Check the link you were sent."}</p></div></div></section>`;
 }
 function loginView() {
+  if (S.authReady) stopLoading();
   if (S.user && S.needVerify) return `<section class="block"><div class="wrap"><div class="authcard"><div class="eyebrow">One last step</div><h1>Confirm your email</h1>
     <p class="meta">We sent a link to <b>${esc(S.user.email)}</b>. Open it, then come back and tap the button below. Check spam if you don't see it.</p>
     <div class="row" style="margin-top:14px"><button class="btn primary" data-act="verify-done">I confirmed it</button><button class="btn" data-act="verify-resend">Send again</button><button class="btn" data-act="sign-out">Sign out</button></div></div></div></section>`;
@@ -1042,7 +1048,7 @@ function portalView() {
 function render() {
   applyTheme();
   let view = (location.hash || "#home").slice(1) || "home";
-  if (MODE === "site") { if (S.noTrainer) view = "missing"; else if (view !== "me") view = "home"; }
+  if (MODE === "site") { if (S.noTrainer) view = "missing"; else if (!S.siteReady) view = "wait"; else if (view !== "me") view = "home"; }
   else if (!S.admin) view = "login";
   const app = document.getElementById("app");
   const keep = {}; app.querySelectorAll("form[id] input[id]").forEach(i => { keep[i.id] = i.type === "checkbox" ? i.checked : i.value; });
@@ -1051,7 +1057,8 @@ function render() {
   const focusSearch = document.activeElement?.id === "csearch";
   const ae = document.activeElement, fk = ae && ae.dataset && ae.dataset.b ? [ae.closest("[data-draft]")?.dataset.draft, ae.dataset.b, ae.selectionStart, ae.selectionEnd] : null;
   let html;
-  if (view === "missing") html = missingView();
+  if (view === "wait") html = "";
+  else if (view === "missing") html = missingView();
   else if (view === "login") html = loginView();
   else if (view === "me") html = portalView();
   else if (view === "clients") html = clientsView();
@@ -1428,10 +1435,11 @@ function subscribe() {
   const done = k => { seen.add(k); if (seen.size >= (S.admin ? 7 : 2)) { S.loaded = true; clearTimeout(timer); } };
   const onErr = k => e => {
     console.warn(k, e?.code);
+    if (k === "site") S.siteReady = true;
     if (MODE === "dashboard" && e?.code === "permission-denied" && k !== "site" && k !== "t") { if (!S.denied) { S.denied = true; store.set("am_denied", "1"); firebase.auth().signOut(); } return; }
     done(k); render();
   };
-  S.db.doc("site/home").onSnapshot(snap => { S.site = snap.exists ? snap.data() : {}; if (!snap.metadata.fromCache) done("site"); render(); }, onErr("site"));
+  S.db.doc("site/home").onSnapshot(snap => { S.site = snap.exists ? snap.data() : {}; S.siteReady = true; if (!snap.metadata.fromCache) done("site"); render(); }, onErr("site"));
   S.db.collection("transformations").onSnapshot(snap => {
     S.transformations = Object.fromEntries(snap.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
     if (!snap.metadata.fromCache) done("t"); render();
@@ -1456,7 +1464,7 @@ document.getElementById("exlist").innerHTML = EXERCISES.map(n => `<option value=
 render();
 (async () => {
   const cfg = window.FIREBASE_CONFIG;
-  if (!window.firebase || !cfg || !cfg.apiKey || /PASTE/i.test(cfg.apiKey)) { S.noConfig = true; S.authReady = true; render(); return; }
+  if (!window.firebase || !cfg || !cfg.apiKey || /PASTE/i.test(cfg.apiKey)) { S.noConfig = true; S.authReady = true; S.siteReady = true; render(); return; }
   firebase.initializeApp(cfg);
   S.fs = firebase.firestore();
   try { S.fs.settings({ ignoreUndefinedProperties: true }); } catch {}

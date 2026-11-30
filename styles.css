@@ -447,3 +447,8 @@ button.chip[aria-pressed="true"]{background:var(--accent);border-color:var(--acc
 [data-style="sport"] .hero{background:repeating-linear-gradient(115deg,transparent 0 14px,color-mix(in srgb,var(--accent) 8%,transparent) 14px 16px),var(--bg)}
 [data-style="sport"] :is(.tslide,.reel img){border-radius:0}
 [data-style="clean"] .svc div,[data-style="soft"] .svc div,[data-style="classic"] .svc div{text-transform:none;font-family:var(--display)}
+/* Loading: hide the page until the trainer's own theme and text are ready; show a quiet spinner */
+html.pt-loading body>*{visibility:hidden}
+html.pt-loading body::after{content:"";position:fixed;left:50%;top:50%;width:28px;height:28px;margin:-14px 0 0 -14px;border-radius:50%;border:3px solid color-mix(in srgb,var(--ink) 15%,transparent);border-top-color:var(--accent);animation:ptspin .8s linear infinite}
+html.pt-loading:not([data-style]) body::after{border-top-color:var(--muted)}
+@keyframes ptspin{to{transform:rotate(360deg)}}
