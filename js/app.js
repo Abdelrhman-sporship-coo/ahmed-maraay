@@ -437,7 +437,7 @@ function clientsView() {
 }
 
 /* ---------- shared helpers for drafts ---------- */
-const ui = { tab: {}, drafts: {}, editProg: {}, editTpl: null, newProg: {} };
+const ui = { tab: {}, drafts: {}, editProg: {}, editTpl: null, newProg: {}, ast: {}, newAs: {}, closed: {} };
 const num = v => { const n = parseFloat(String(v ?? "").replace(",", ".")); return isFinite(n) ? n : null; };
 const getPath = (o, p) => p.split(".").reduce((a, k) => a == null ? undefined : a[k], o);
 function setPath(o, p, v) {
@@ -455,7 +455,6 @@ const inp = (d, path, attrs = "") => `<input data-b="${esc(path)}" value="${esc(
 const fmt1 = v => v == null ? "—" : (Math.round(v * 10) / 10).toString();
 
 /* ---------- assessment model ---------- */
-const STAGES = [["initial", "Assessment", "Initial"], ["re1", "Re-assessment 1", "Re 1"], ["re2", "Re-assessment 2", "Re 2"]];
 const SEV = ["Normal", "Mild", "Moderate", "Severe"];
 const POSTURE = [
   ["fhp", "Forward head posture", "Head & neck", "head"],
@@ -485,6 +484,24 @@ const CIRC = [["neck", "Neck"], ["shoulders", "Shoulders"], ["chest", "Chest"], 
 const INBODY = [["pbf", "Body fat", "%"], ["bfm", "Body fat mass", "kg"], ["smm", "Skeletal muscle mass", "kg"], ["vfl", "Visceral fat level", ""],
   ["bmr", "BMR", "kcal"], ["tbw", "Total body water", "L"], ["score", "InBody score", "/100"]];
 const aDoc = (cid, st) => S.assessments[cid + "_" + st];
+/* A client can have any number of assessments. Doc id = <clientId>_<key>; old keys initial/re1/re2 still work.
+   They're numbered 1, 2, 3… by date (then by when they were created). */
+const LEGACY_ORDER = { initial: 0, re1: 1, re2: 2 };
+const stOf = (d, cid) => String(d.id || "").slice(cid.length + 1);
+function assessList(cid) {
+  return Object.values(S.assessments).filter(d => String(d.id || "").startsWith(cid + "_"))
+    .sort((a, b) => String(a.date || "9999").localeCompare(String(b.date || "9999")) || ((LEGACY_ORDER[stOf(a, cid)] ?? 9) - (LEGACY_ORDER[stOf(b, cid)] ?? 9)) || ((a.createdAt || a.updatedAt || 0) - (b.createdAt || b.updatedAt || 0)));
+}
+const assessNo = (cid, st) => { const i = assessList(cid).findIndex(d => stOf(d, cid) === st); return i < 0 ? assessList(cid).length + 1 : i + 1; };
+const SERIES = ["var(--s1)", "var(--s2)", "var(--s3)", "#A35CF0", "#E0A82E", "#E5527A", "#5B8DEF", "#2FB37A"];
+const serCol = i => SERIES[i % SERIES.length];
+/* collapsible block used by the assessment form and workout days */
+function fold(k, title, summary, inner, extra = "") {
+  const open = !ui.closed[k];
+  return `<section class="fsec fold ${open ? "open" : ""}" data-fold="${esc(k)}" ${extra}>
+    <button type="button" class="fold-h" data-act="fold" data-k="${esc(k)}" aria-expanded="${open}"><span class="chev" aria-hidden="true"></span><h3>${title}</h3>${summary ? `<span class="fsum">${summary}</span>` : ""}</button>
+    <div class="fold-b" ${open ? "" : "hidden"}>${inner}</div></section>`;
+}
 const sevOf = (p, k) => Number(p?.[k]?.sev) || 0;
 const postureScore = p => Math.round(100 - POSTURE.reduce((n, it) => n + sevOf(p, it.k), 0) / (POSTURE.length * 3) * 100);
 const issueCount = p => POSTURE.filter(it => sevOf(p, it.k) > 0).length;
@@ -537,23 +554,26 @@ function fileThumb(d, path, label, accept) {
 
 function assessmentForm(c, st) {
   const key = "as:" + c.id + "_" + st;
-  const prev = STAGES.map(s => aDoc(c.id, s[0])).filter(Boolean);
+  const list = assessList(c.id), exists = !!aDoc(c.id, st), n = assessNo(c.id, st);
   const d = draft(key, () => {
     const doc = aDoc(c.id, st);
     if (doc) return clone(doc);
-    return { date: today(), height: prev.find(x => x.height)?.height || "", posture: {}, m: {}, ib: {}, photos: {} };
+    const last = list[list.length - 1];
+    return { date: today(), height: (last && last.height) || "", posture: {}, m: {}, ib: {}, photos: {}, createdAt: Date.now() };
   });
   const p = d.data.posture || {};
-  const stageName = STAGES.find(s => s[0] === st)[1];
-  const exists = !!aDoc(c.id, st);
   const groups = [...new Set(POSTURE.map(x => x.g))];
-  const b = bmi(d.data);
+  const b = bmi(d.data), fk = k => "a:" + st + ":" + k;
+  const issues = issueCount(p);
+  const sumMeas = [d.data.weight && d.data.weight + " kg", b && "BMI " + fmt1(b), Object.values(d.data.m || {}).filter(Boolean).length && Object.values(d.data.m || {}).filter(Boolean).length + " measurements"].filter(Boolean).join(" · ");
+  const ib = d.data.ib || {}, sumIb = [ib.pbf && "Body fat " + ib.pbf + "%", ib.smm && "Muscle " + ib.smm + " kg", ib.file && "Sheet uploaded"].filter(Boolean).join(" · ");
   return `<div class="aform" data-draft="${esc(key)}">
-    ${st !== "initial" && !aDoc(c.id, "initial") ? `<p class="note">Tip: fill in the first Assessment before this one, so the progress charts have a starting point.</p>` : ""}
-    <div class="fsec"><h3>${esc(stageName)} date</h3>
-      <div class="fgrid"><label class="f">Date${inp(d, "date", 'type="date"')}</label></div></div>
-
-    <div class="fsec"><h3>Posture assessment</h3>
+    <div class="ahead">
+      <div><div class="eyebrow">Assessment ${n}</div>
+        <label class="adate">Date ${inp(d, "date", 'type="date"')}</label></div>
+      <div class="row"><button class="btn small" data-act="fold-all" data-open="1">Expand all</button><button class="btn small" data-act="fold-all" data-open="0">Collapse all</button></div>
+    </div>
+    ${fold(fk("posture"), "Posture", `Score ${postureScore(p)} · ${issues ? issues + " issue" + (issues > 1 ? "s" : "") : "no issues"}`, `
       <div class="post">
         <div class="map"><div id="bodymap">${bodyMap(p)}</div>${bodyLegend}
           <div class="score"><b id="pscore">${postureScore(p)}</b><span>Posture score / 100</span></div>
@@ -566,38 +586,44 @@ function assessmentForm(c, st) {
           <label class="f">Posture notes<textarea data-b="pnotes" rows="3">${esc(d.data.pnotes || "")}</textarea></label>
         </div>
       </div>
-      <div class="photos">${fileThumb(d, "photos.front", "Front photo")}${fileThumb(d, "photos.side", "Side photo")}${fileThumb(d, "photos.back", "Back photo")}</div>
-    </div>
-
-    <div class="fsec"><h3>Weight & body measurements</h3>
+      <div class="photos">${fileThumb(d, "photos.front", "Front photo")}${fileThumb(d, "photos.side", "Side photo")}${fileThumb(d, "photos.back", "Back photo")}</div>`)}
+    ${fold(fk("meas"), "Weight & body measurements", sumMeas, `
       <div class="fgrid">
         <label class="f">Height (cm)${inp(d, "height", 'inputmode="decimal"')}</label>
         <label class="f">Weight (kg)${inp(d, "weight", 'inputmode="decimal"')}</label>
         <div class="f">BMI<output id="bmi">${b ? fmt1(b) : "—"}</output></div>
       </div>
       <h4 class="mini">Circumferences (cm)</h4>
-      <div class="fgrid">${CIRC.map(([k, l]) => `<label class="f">${esc(l)}${inp(d, "m." + k, 'inputmode="decimal"')}</label>`).join("")}</div>
-    </div>
-
-    <div class="fsec"><h3>InBody</h3>
+      <div class="fgrid">${CIRC.map(([k, l]) => `<label class="f">${esc(l)}${inp(d, "m." + k, 'inputmode="decimal"')}</label>`).join("")}</div>`)}
+    ${fold(fk("ib"), "InBody", sumIb, `
       <div class="ibwrap">
-        ${fileThumb(d, "ib.file", "InBody sheet (photo or PDF)", "image/*,application/pdf")}
+        <div>${fileThumb(d, "ib.file", "InBody sheet (photo or PDF)", "image/*,application/pdf")}<div class="ib-tools" data-key="${esc(key)}"></div></div>
         <div class="fgrid" style="flex:1">
           <label class="f">InBody date${inp(d, "ib.date", 'type="date"')}</label>
           ${INBODY.map(([k, l, u]) => `<label class="f">${esc(l)}${u ? ` (${esc(u)})` : ""}${inp(d, "ib." + k, 'inputmode="decimal"')}</label>`).join("")}
         </div>
-      </div>
-      <label class="f">Notes<textarea data-b="notes" rows="3">${esc(d.data.notes || "")}</textarea></label>
-    </div>
-
+      </div>`)}
+    ${fold(fk("notes"), "Notes", d.data.notes ? esc(String(d.data.notes).slice(0, 60)) : "", `<label class="f">Notes for this assessment<textarea data-b="notes" rows="3">${esc(d.data.notes || "")}</textarea></label>`)}
     <div class="savebar">
-      <span class="unsaved" ${d.dirty ? "" : "hidden"}>Unsaved changes</span>
+      <span class="unsaved" ${d.dirty || !exists ? "" : "hidden"}>${exists ? "Unsaved changes" : "Not saved yet"}</span>
       ${exists && aDoc(c.id, st).updatedAt ? `<span class="meta">Last saved ${esc(new Date(aDoc(c.id, st).updatedAt || 0).toLocaleString())}</span>` : ""}
       <span style="flex:1"></span>
-      ${d.dirty ? `<button class="btn small" data-act="discard" data-key="${esc(key)}">Discard</button>` : ""}
-      <button class="btn primary" data-act="save-assess" data-key="${esc(key)}" data-client="${esc(c.id)}" data-st="${st}">Save ${esc(stageName.toLowerCase())}</button>
+      ${exists ? `<button class="btn small danger" data-act="del-assess" data-client="${esc(c.id)}" data-st="${esc(st)}">Delete</button>` : `<button class="btn small" data-act="cancel-assess" data-client="${esc(c.id)}" data-key="${esc(key)}">Cancel</button>`}
+      ${exists && d.dirty ? `<button class="btn small" data-act="discard" data-key="${esc(key)}">Discard</button>` : ""}
+      <button class="btn primary" data-act="save-assess" data-key="${esc(key)}" data-client="${esc(c.id)}" data-st="${esc(st)}">Save assessment ${n}</button>
     </div>
   </div>`;
+}
+function assessTab(c) {
+  const list = assessList(c.id), pend = ui.newAs[c.id];
+  let cur = ui.ast[c.id];
+  if (!(cur && (cur === pend || list.some(d => stOf(d, c.id) === cur)))) cur = pend || (list.length ? stOf(list[list.length - 1], c.id) : null);
+  if (!cur) return `<div class="empty"><b>No assessments yet</b>Start the first one: pick its date, then fill in posture, measurements and InBody.
+    <div style="margin-top:14px"><button class="btn primary" data-act="add-assess" data-client="${esc(c.id)}">+ Start assessment 1</button></div></div>`;
+  const chips = list.map((d, i) => { const st = stOf(d, c.id); return `<button class="achip" data-act="pick-assess" data-client="${esc(c.id)}" data-st="${esc(st)}" aria-pressed="${st === cur}"><b>Assessment ${i + 1}</b><small>${d.date ? esc(fmtDate(d.date)) : "No date"}</small></button>`; }).join("")
+    + (pend ? `<button class="achip new" data-act="pick-assess" data-client="${esc(c.id)}" data-st="${esc(pend)}" aria-pressed="${pend === cur}"><b>Assessment ${list.length + 1}</b><small>New · not saved</small></button>` : "");
+  return `<div class="achips">${chips}${pend ? "" : `<button class="btn small primary" data-act="add-assess" data-client="${esc(c.id)}">+ Add assessment</button>`}</div>
+    ${assessmentForm(c, cur)}`;
 }
 function patternsHtml(p) {
   const ps = patterns(p);
@@ -605,52 +631,53 @@ function patternsHtml(p) {
 }
 
 /* ---------- progress charts ---------- */
-const SER = ["var(--s1)", "var(--s2)", "var(--s3)"];
-function metricVals(cid, fn) { return STAGES.map(s => { const d = aDoc(cid, s[0]); return d ? fn(d) : null; }); }
+function metricVals(cid, fn) { return assessList(cid).map(d => fn(d)); }
 function miniLine(title, unit, vals, cid, better) {
-  const W = 300, H = 150, L = 14, R = 14, T = 26, B = 26;
+  const W = 300, H = 150, L = 14, R = 14, T = 26, B = 26, n = vals.length, list = assessList(cid);
   const have = vals.map((v, i) => [v, i]).filter(([v]) => v != null);
   if (!have.length) return "";
   let lo = Math.min(...have.map(x => x[0])), hi = Math.max(...have.map(x => x[0]));
   if (lo === hi) { lo -= 1; hi += 1; } const pad = (hi - lo) * .15; lo -= pad; hi += pad;
-  const x = i => L + i * (W - L - R) / 2, y = v => T + (hi - v) / (hi - lo) * (H - T - B);
-  const path = have.map(([v, i], n) => (n ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join(" ");
+  const x = i => n < 2 ? W / 2 : L + i * (W - L - R) / (n - 1), y = v => T + (hi - v) / (hi - lo) * (H - T - B);
+  const anchor = i => n < 2 ? "middle" : i === 0 ? "start" : i === n - 1 ? "end" : "middle";
+  const path = have.map(([v, i], k) => (k ? "L" : "M") + x(i).toFixed(1) + " " + y(v).toFixed(1)).join(" ");
   const first = have[0], last = have[have.length - 1];
   let delta = "";
   if (have.length > 1) {
     const dv = last[0] - first[0], good = better ? (better > 0 ? dv > 0 : dv < 0) : null;
     delta = `<span class="delta ${dv === 0 || good == null ? "" : good ? "up" : "down"}">${dv > 0 ? "▲ +" : dv < 0 ? "▼ " : ""}${fmt1(dv)}${unit ? " " + esc(unit) : ""}</span>`;
   }
+  const showVal = i => n <= 5 || i === have[0][1] || i === have[have.length - 1][1];
   return `<figure class="mchart"><figcaption><b>${esc(title)}</b>${delta}</figcaption>
     <svg viewBox="0 0 ${W} ${H}" role="img" aria-label="${esc(title)} across assessments">
       ${[0, .5, 1].map(f => `<line x1="${L}" x2="${W - R}" y1="${(T + f * (H - T - B)).toFixed(1)}" y2="${(T + f * (H - T - B)).toFixed(1)}" stroke="var(--line)" stroke-width="1"/>`).join("")}
       <path d="${path}" fill="none" stroke="var(--muted)" stroke-width="2"/>
-      ${have.map(([v, i]) => { const dt = aDoc(cid, STAGES[i][0])?.date; return `
-        <circle cx="${x(i)}" cy="${y(v)}" r="6" fill="${SER[i]}" stroke="var(--surface)" stroke-width="2" data-tip="${esc(STAGES[i][1] + (dt ? " · " + fmtDate(dt) : "") + ": " + fmt1(v) + (unit ? " " + unit : ""))}"/>
-        <text x="${x(i)}" y="${y(v) - 11}" text-anchor="${i === 0 ? "start" : i === 2 ? "end" : "middle"}" font-size="12" font-weight="700" fill="var(--ink)">${fmt1(v)}</text>`; }).join("")}
-      ${STAGES.map((s, i) => `<text x="${x(i)}" y="${H - 6}" text-anchor="${i === 0 ? "start" : i === 2 ? "end" : "middle"}" font-size="11" fill="var(--muted)">${s[2]}</text>`).join("")}
+      ${have.map(([v, i]) => { const dt = list[i]?.date; return `
+        <circle cx="${x(i)}" cy="${y(v)}" r="${n > 6 ? 4 : 6}" fill="${serCol(i)}" stroke="var(--surface)" stroke-width="2" data-tip="${esc("Assessment " + (i + 1) + (dt ? " · " + fmtDate(dt) : "") + ": " + fmt1(v) + (unit ? " " + unit : ""))}"/>
+        ${showVal(i) ? `<text x="${x(i)}" y="${y(v) - 11}" text-anchor="${anchor(i)}" font-size="12" font-weight="700" fill="var(--ink)">${fmt1(v)}</text>` : ""}`; }).join("")}
+      ${vals.map((_, i) => n <= 8 || i === 0 || i === n - 1 ? `<text x="${x(i)}" y="${H - 6}" text-anchor="${anchor(i)}" font-size="11" fill="var(--muted)">A${i + 1}</text>` : "").join("")}
     </svg></figure>`;
 }
 function groupedBars(cid) {
-  const rows = CIRC.filter(([k]) => !k.endsWith("L") || k === "neck" ? true : false).filter(([k]) => !["armL", "flexL", "forearmL", "thighL", "calfL"].includes(k))
+  const rows = CIRC.filter(([k]) => !["armL", "flexL", "forearmL", "thighL", "calfL"].includes(k))
     .map(([k, l]) => ({ l, vals: metricVals(cid, d => num(d.m?.[k])) })).filter(r => r.vals.some(v => v != null));
   if (!rows.length) return "";
-  const gw = 70, W = Math.max(520, rows.length * gw + 40), H = 230, T = 16, B = 40, L = 36;
+  const n = rows[0].vals.length, bw = Math.max(5, Math.min(14, Math.floor(56 / Math.max(1, n)) - 2)), gw = Math.max(70, n * (bw + 2) + 18);
+  const W = Math.max(520, rows.length * gw + 40), H = 230, T = 16, B = 40, L = 36;
   const max = Math.max(...rows.flatMap(r => r.vals.filter(v => v != null))) * 1.1;
   const y = v => T + (1 - v / max) * (H - T - B);
   const ticks = [0, .25, .5, .75, 1].map(f => Math.round(max * f));
-  const bw = 14;
   return `<div class="hscroll"><svg viewBox="0 0 ${W} ${H}" width="${W}" style="max-width:none" role="img" aria-label="Body circumferences by assessment">
     ${ticks.map(t => `<line x1="${L}" x2="${W}" y1="${y(t).toFixed(1)}" y2="${y(t).toFixed(1)}" stroke="var(--line)"/><text x="${L - 6}" y="${(y(t) + 4).toFixed(1)}" text-anchor="end" font-size="10" fill="var(--muted)">${t}</text>`).join("")}
     ${rows.map((r, gi) => { const gx = L + 10 + gi * gw; return r.vals.map((v, i) => v == null ? "" :
-      `<rect x="${gx + i * (bw + 2)}" y="${y(v).toFixed(1)}" width="${bw}" height="${(H - B - y(v)).toFixed(1)}" rx="3" fill="${SER[i]}" data-tip="${esc(r.l + " · " + STAGES[i][1] + ": " + fmt1(v) + " cm")}"/>`).join("")
-      + `<text x="${gx + 23}" y="${H - B + 16}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(r.l.replace(" relaxed", "").replace(" (navel)", ""))}</text>`; }).join("")}
+      `<rect x="${gx + i * (bw + 2)}" y="${y(v).toFixed(1)}" width="${bw}" height="${(H - B - y(v)).toFixed(1)}" rx="2" fill="${serCol(i)}" data-tip="${esc(r.l + " · Assessment " + (i + 1) + ": " + fmt1(v) + " cm")}"/>`).join("")
+      + `<text x="${gx + (n * (bw + 2)) / 2}" y="${H - B + 16}" text-anchor="middle" font-size="11" fill="var(--muted)">${esc(r.l.replace(" relaxed", "").replace(" (navel)", ""))}</text>`; }).join("")}
   </svg></div>`;
 }
-const legendHtml = `<div class="legend">${STAGES.map((s, i) => `<span><i style="background:${SER[i]}"></i>${s[1]}</span>`).join("")}</div>`;
+const legendFor = list => `<div class="legend">${list.map((d, i) => `<span><i style="background:${serCol(i)}"></i>Assessment ${i + 1}${d.date ? ` <small>${esc(fmtDate(d.date))}</small>` : ""}</span>`).join("")}</div>`;
 function progressView(c) {
-  const docs = STAGES.map(s => aDoc(c.id, s[0]));
-  if (!docs.some(Boolean)) return `<div class="empty"><b>No assessments yet</b>Save the first Assessment, then Re-assessment 1 and 2, and the charts will appear here.</div>`;
+  const docs = assessList(c.id);
+  if (!docs.length) return `<div class="empty"><b>No assessments yet</b>Save the first assessment, then add more over time, and the charts will appear here.</div>`;
   const rows = [
     ["Date", d => d.date ? fmtDate(d.date) : null, "", 0, true],
     ["Weight", d => num(d.weight), "kg", 0],
@@ -666,7 +693,7 @@ function progressView(c) {
     ["Posture issues", d => issueCount(d.posture || {}), "", -1],
     ...CIRC.map(([k, l]) => [l, d => num(d.m?.[k]), "cm", ["waist", "abdomen", "hips"].includes(k) ? -1 : 0]),
   ];
-  const table = `<div class="hscroll"><table class="cmp"><thead><tr><th>Measure</th>${STAGES.map((s, i) => `<th><i style="background:${SER[i]}"></i>${s[1]}</th>`).join("")}<th>Change</th></tr></thead><tbody>
+  const table = `<div class="hscroll"><table class="cmp"><thead><tr><th>Measure</th>${docs.map((d, i) => `<th><i style="background:${serCol(i)}"></i>A${i + 1}</th>`).join("")}<th>Change</th></tr></thead><tbody>
     ${rows.map(([l, fn, u, better, text]) => {
       const vs = docs.map(d => d ? fn(d) : null);
       if (vs.every(v => v == null)) return "";
@@ -677,10 +704,10 @@ function progressView(c) {
       return `<tr><td>${esc(l)}${u ? ` <small>${esc(u)}</small>` : ""}</td>${vs.map(v => `<td>${v == null ? "—" : text ? esc(v) : fmt1(v)}</td>`).join("")}<td>${ch}</td></tr>`;
     }).join("")}</tbody></table></div>`;
   const flagged = POSTURE.filter(it => docs.some(d => d && sevOf(d.posture, it.k)));
-  const ptable = flagged.length ? `<div class="hscroll"><table class="cmp"><thead><tr><th>Posture issue</th>${STAGES.map((s, i) => `<th><i style="background:${SER[i]}"></i>${s[1]}</th>`).join("")}</tr></thead><tbody>
+  const ptable = flagged.length ? `<div class="hscroll"><table class="cmp"><thead><tr><th>Posture issue</th>${docs.map((d, i) => `<th><i style="background:${serCol(i)}"></i>A${i + 1}</th>`).join("")}</tr></thead><tbody>
     ${flagged.map(it => `<tr><td>${esc(it.n)}</td>${docs.map(d => { if (!d) return "<td>—</td>"; const s = sevOf(d.posture, it.k); return `<td><span class="sev s${s}">${SEV[s]}</span></td>`; }).join("")}</tr>`).join("")}
     </tbody></table></div>` : `<p class="meta">No posture issues flagged in any assessment.</p>`;
-  return `${legendHtml}
+  return `${legendFor(docs)}
     <div class="mgrid">
       ${miniLine("Weight", "kg", metricVals(c.id, d => num(d.weight)), c.id, 0)}
       ${miniLine("Body fat", "%", metricVals(c.id, d => num(d.ib?.pbf)), c.id, -1)}
@@ -723,27 +750,41 @@ const EXERCISES = [...new Set(Object.values(BUILTIN).flatMap(t => t.days.flatMap
   "Arnold Press", "Rear Delt Fly", "Shrug", "Preacher Curl", "Skull Crusher", "Cable Crunch", "Russian Twist", "Treadmill Incline Walk", "Stair Climber", "Hip Abduction Machine"]))].sort();
 const allTemplates = () => ({ ...BUILTIN, ...S.templates });
 
+const EX_NEW = () => ({ n: "", s: "3", r: "10", rest: "60s", note: "" });
 function progEditor(key, d, kind) {
   const days = d.data.days || [];
+  const fk = i => "d:" + key + ":" + i;
   return `<div class="peditor" data-draft="${esc(key)}">
     <div class="fgrid wide">
       <label class="f">${kind === "tpl" ? "Template name" : "Program name"}${inp(d, "name")}</label>
       <label class="f">Goal / notes${inp(d, "goal")}</label>
     </div>
-    ${days.map((day, i) => `<div class="pday">
-      <div class="pdhead"><input class="dname" data-b="days.${i}.name" value="${esc(day.name || "")}" aria-label="Day name">
-        <button class="btn small danger" data-act="rm-day" data-key="${esc(key)}" data-i="${i}">Remove day</button></div>
-      <div class="hscroll"><table class="extable"><thead><tr><th>Exercise</th><th>Sets</th><th>Reps</th><th>Rest</th><th>Notes</th><th></th></tr></thead><tbody>
-      ${(day.ex || []).map((e, j) => `<tr>
-        <td><input list="exlist" data-b="days.${i}.ex.${j}.n" value="${esc(e.n || "")}" aria-label="Exercise" class="exn"></td>
-        <td><input data-b="days.${i}.ex.${j}.s" value="${esc(e.s || "")}" aria-label="Sets" class="exs"></td>
-        <td><input data-b="days.${i}.ex.${j}.r" value="${esc(e.r || "")}" aria-label="Reps" class="exs"></td>
-        <td><input data-b="days.${i}.ex.${j}.rest" value="${esc(e.rest || "")}" aria-label="Rest" class="exs"></td>
-        <td><input data-b="days.${i}.ex.${j}.note" value="${esc(e.note || "")}" aria-label="Notes" class="exnote"></td>
-        <td class="exbtns"><button class="ib" data-act="mv-ex" data-key="${esc(key)}" data-i="${i}" data-j="${j}" data-dir="-1" aria-label="Move up">↑</button><button class="ib" data-act="mv-ex" data-key="${esc(key)}" data-i="${i}" data-j="${j}" data-dir="1" aria-label="Move down">↓</button><button class="ib" data-act="rm-ex" data-key="${esc(key)}" data-i="${i}" data-j="${j}" aria-label="Remove exercise">×</button></td>
-      </tr>`).join("")}</tbody></table></div>
-      <button class="btn small" data-act="add-ex" data-key="${esc(key)}" data-i="${i}">+ Exercise</button>
-    </div>`).join("")}
+    <div class="row ptools"><span class="meta">${days.length} day${days.length === 1 ? "" : "s"} · ${days.reduce((n, x) => n + (x.ex || []).length, 0)} exercises · drag ⠿ to reorder</span><span style="flex:1"></span>
+      <button class="btn small" data-act="fold-days" data-key="${esc(key)}" data-open="1">Expand all</button><button class="btn small" data-act="fold-days" data-key="${esc(key)}" data-open="0">Collapse all</button></div>
+    <div class="pdlist">
+    ${days.map((day, i) => { const open = !ui.closed[fk(i)], k = esc(key); return `<div class="pday ${open ? "open" : ""}" data-day="${i}" data-fold="${esc(fk(i))}">
+      <div class="pdhead">
+        <button type="button" class="ib chevb" data-act="fold" data-k="${esc(fk(i))}" aria-expanded="${open}" aria-label="Show or hide ${esc(day.name || "day")}"><span class="chev"></span></button>
+        <span class="dragh" data-drag="day" title="Drag to reorder days" aria-hidden="true">⠿</span>
+        <input class="dname" data-b="days.${i}.name" value="${esc(day.name || "")}" aria-label="Day name">
+        <span class="dcount">${(day.ex || []).length} ex</span>
+        <span class="dbtns"><button class="ib" data-act="mv-day" data-key="${k}" data-i="${i}" data-dir="-1" aria-label="Move day up" ${i ? "" : "disabled"}>↑</button><button class="ib" data-act="mv-day" data-key="${k}" data-i="${i}" data-dir="1" aria-label="Move day down" ${i < days.length - 1 ? "" : "disabled"}>↓</button><button class="ib" data-act="dup-day" data-key="${k}" data-i="${i}" title="Duplicate day" aria-label="Duplicate day">⧉</button><button class="ib danger" data-act="rm-day" data-key="${k}" data-i="${i}" title="Remove day" aria-label="Remove day">×</button></span>
+      </div>
+      <div class="fold-b" ${open ? "" : "hidden"}>
+        <div class="exhead" aria-hidden="true"><span></span><span>Exercise</span><span>Sets</span><span>Reps</span><span>Rest</span><span>Notes</span><span></span></div>
+        <div class="exlist">${(day.ex || []).map((e, j) => `<div class="exrow" data-i="${i}" data-j="${j}">
+          <span class="dragh" data-drag="ex" title="Drag to reorder" aria-hidden="true">⠿</span>
+          <input list="exlist" data-b="days.${i}.ex.${j}.n" value="${esc(e.n || "")}" aria-label="Exercise" placeholder="Exercise" class="exn">
+          <label class="exf"><small>Sets</small><input data-b="days.${i}.ex.${j}.s" value="${esc(e.s || "")}" aria-label="Sets" inputmode="numeric"></label>
+          <label class="exf"><small>Reps</small><input data-b="days.${i}.ex.${j}.r" value="${esc(e.r || "")}" aria-label="Reps"></label>
+          <label class="exf"><small>Rest</small><input data-b="days.${i}.ex.${j}.rest" value="${esc(e.rest || "")}" aria-label="Rest"></label>
+          <input data-b="days.${i}.ex.${j}.note" value="${esc(e.note || "")}" aria-label="Notes" placeholder="Notes" class="exnote">
+          <span class="exbtns"><button class="ib" data-act="mv-ex" data-key="${k}" data-i="${i}" data-j="${j}" data-dir="-1" aria-label="Move up" ${j ? "" : "disabled"}>↑</button><button class="ib" data-act="mv-ex" data-key="${k}" data-i="${i}" data-j="${j}" data-dir="1" aria-label="Move down" ${j < (day.ex || []).length - 1 ? "" : "disabled"}>↓</button><button class="ib" data-act="dup-ex" data-key="${k}" data-i="${i}" data-j="${j}" title="Duplicate" aria-label="Duplicate exercise">⧉</button><button class="ib danger" data-act="rm-ex" data-key="${k}" data-i="${i}" data-j="${j}" aria-label="Remove exercise">×</button></span>
+        </div>`).join("") || `<p class="meta exempty">No exercises yet.</p>`}</div>
+        <button class="btn small" data-act="add-ex" data-key="${k}" data-i="${i}">+ Exercise</button>
+      </div>
+    </div>`; }).join("")}
+    </div>
     <button class="btn" data-act="add-day" data-key="${esc(key)}">+ Add day</button>
     <div class="savebar">
       <span class="unsaved" ${d.dirty ? "" : "hidden"}>Unsaved changes</span><span style="flex:1"></span>
@@ -797,10 +838,10 @@ function programsView() {
 }
 
 /* ---------- client page with tabs ---------- */
-const TABS = [["overview", "Overview"], ["initial", "Assessment"], ["re1", "Re-assessment 1"], ["re2", "Re-assessment 2"], ["progress", "Progress"], ["workouts", "Workouts"]];
+const TABS = [["overview", "Overview"], ["workouts", "Workout"], ["progress", "Progress"], ["assess", "Assessments"]];
 function clientTabs(c) {
-  const t = ui.tab[c.id] || "overview";
-  const dot = st => aDoc(c.id, st) ? ` <span class="done-dot" title="Saved">●</span>` : "";
+  let t = ui.tab[c.id] || "overview"; if (!TABS.some(([k]) => k === t)) t = "assess";
+  const na = assessList(c.id).length;
   let body;
   if (t === "overview") body = `<dl class="kv">
       <div><dt>Phone</dt><dd>${esc(c.phone || "—")}</dd></div>
@@ -814,8 +855,8 @@ function clientTabs(c) {
     ${(() => { const ps = clientPkgs(c.id); return ps.length ? `<div class="plist">${ps.map(b => pkgCard(b, false)).join("")}</div>` : `<div class="empty"><b>No packages yet</b>Create one to start counting sessions.</div>`; })()}`;
   else if (t === "progress") body = progressView(c);
   else if (t === "workouts") body = workoutsView(c);
-  else body = assessmentForm(c, t);
-  return `<div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" aria-selected="${k === t}" data-act="tab" data-client="${esc(c.id)}" data-t="${k}">${l}${STAGES.some(s => s[0] === k) ? dot(k) : ""}</button>`).join("")}</div>
+  else body = assessTab(c);
+  return `<div class="tabs" role="tablist">${TABS.map(([k, l]) => `<button role="tab" aria-selected="${k === t}" data-act="tab" data-client="${esc(c.id)}" data-t="${k}">${l}${k === "assess" && na ? ` <span class="tcount">${na}</span>` : ""}</button>`).join("")}</div>
     <div class="tabbody">${body}</div>`;
 }
 
@@ -911,7 +952,7 @@ function portalPayload(c) {
     client: { id: c.id, name: c.name || "", goal: c.goal || "", age: c.age || "", photoId: c.photoId || "" },
     coach: { name: s.name || "", phone: s.phone || "", cc: s.cc || "" },
     bookings: clientPkgs(c.id).map(b => ({ id: b.id, clientId: c.id, pkg: b.pkg || "", total: b.total || 0, start: b.start || "", expiry: b.expiry || "", log: b.log || [], createdAt: b.createdAt || 0 })),
-    assessments: Object.fromEntries(STAGES.map(st => [st[0], aDoc(c.id, st[0])]).filter(x => x[1]).map(([k, d]) => { const { id, ...rest } = d; return [k, rest]; })),
+    assessments: Object.fromEntries(assessList(c.id).map(d => { const { id, ...rest } = d; return [stOf(d, c.id), rest]; })),
     workouts: Object.values(S.workouts).filter(w => w.clientId === c.id).map(w => ({ id: w.id, clientId: c.id, name: w.name || "", goal: w.goal || "", days: w.days || [], createdAt: w.createdAt || 0 })),
   };
 }
@@ -986,7 +1027,7 @@ async function doPortalLogin(f) {
   window.scrollTo(0, 0);
 }
 function assessmentRead(c, st) {
-  const d = aDoc(c.id, st), name = STAGES.find(x => x[0] === st)[1];
+  const d = aDoc(c.id, st), name = "Assessment " + assessNo(c.id, st);
   if (!d) return `<div class="empty"><b>${esc(name)}: not done yet</b>${esc(coach())} adds it after your session.</div>`;
   const p = d.posture || {}, b = bmi(d);
   const kv = (l, v) => `<div><dt>${esc(l)}</dt><dd>${esc(v)}</dd></div>`;
@@ -1031,7 +1072,7 @@ function portalView() {
   let body;
   if (t === "package") { const ps = clientPkgs(c.id); body = ps.length ? `<div class="plist">${ps.map(b => pkgCard(b, false)).join("")}</div>` : `<div class="empty"><b>No package yet</b>Your sessions will show here once ${esc(coach())} adds your package.</div>`; }
   else if (t === "program") { const ws = Object.values(S.workouts).sort((a, b) => (b.createdAt || 0) - (a.createdAt || 0)); body = ws.length ? ws.map(p => `<article class="pcardw"><div class="pwhead"><div><h3>${esc(p.name || "Program")}</h3>${p.goal ? `<div class="meta">${esc(p.goal)}</div>` : ""}</div></div>${progRead(p)}</article>`).join("") : `<div class="empty"><b>No program yet</b>${esc(coach())} will add your workout program here.</div>`; }
-  else if (t === "assess") { const st = ui.pst || (STAGES.slice().reverse().find(x => aDoc(c.id, x[0])) || STAGES[0])[0]; body = `<div class="chips">${STAGES.map(x => `<button class="chip" data-act="pst" data-t="${x[0]}" aria-pressed="${x[0] === st}">${esc(x[1])}</button>`).join("")}</div>${assessmentRead(c, st)}`; }
+  else if (t === "assess") { const list = assessList(c.id); if (!list.length) body = `<div class="empty"><b>No assessments yet</b>${esc(coach())} adds them after your sessions.</div>`; else { const sts = list.map(d => stOf(d, c.id)), st = sts.includes(ui.pst) ? ui.pst : sts[sts.length - 1]; body = `<div class="achips">${list.map((d, i) => `<button class="achip" data-act="pst" data-t="${esc(sts[i])}" aria-pressed="${sts[i] === st}"><b>Assessment ${i + 1}</b><small>${d.date ? esc(fmtDate(d.date)) : ""}</small></button>`).join("")}</div>${assessmentRead(c, st)}`; } }
   else body = progressView(c);
   const co = S.portal.coach || {};
   return `<section><div class="wrap">
@@ -1203,7 +1244,7 @@ function editClient(id) {
       if (c.portalToken) await S.db.doc("portal/" + c.portalToken).delete().catch(() => {});
       for (const b of Object.values(S.bookings).filter(x => x.clientId === id)) await S.db.doc("bookings/" + b.id).delete();
       for (const w of Object.values(S.workouts).filter(x => x.clientId === id)) await S.db.doc("workouts/" + w.id).delete();
-      for (const st of STAGES) if (aDoc(id, st[0])) await S.db.doc("assessments/" + id + "_" + st[0]).delete();
+      for (const a of assessList(id)) await S.db.doc("assessments/" + a.id).delete();
       await S.db.doc("clients/" + id).delete(); toast("Client deleted"); location.hash = "#clients";
     } : null
   });
@@ -1218,19 +1259,27 @@ async function saveAssessment(btn) {
   const key = btn.dataset.key, d = ui.drafts[key]; if (!d) return;
   btn.disabled = true; btn.textContent = "Saving…";
   try {
-    await S.db.doc("assessments/" + btn.dataset.client + "_" + btn.dataset.st).set({ ...d.data, clientId: btn.dataset.client, stage: btn.dataset.st, updatedAt: Date.now() });
-    d.dirty = false; toast("Assessment saved"); render();
+    const cid = btn.dataset.client, st = btn.dataset.st;
+    if (!d.data.date) throw new Error("Pick the assessment date first.");
+    await S.db.doc("assessments/" + cid + "_" + st).set({ ...d.data, clientId: cid, stage: st, createdAt: d.data.createdAt || Date.now(), updatedAt: Date.now() });
+    if (ui.newAs[cid] === st) delete ui.newAs[cid];
+    ui.ast[cid] = st; d.dirty = false; toast("Assessment " + assessNo(cid, st) + " saved"); render();
   } catch (x) { toast(x?.message || "Couldn't save. Try again."); btn.disabled = false; btn.textContent = "Save"; }
 }
 function editStructure(a, b) {
   const d = ui.drafts[b.dataset.key]; if (!d) return;
   const days = d.data.days = d.data.days || []; const i = +b.dataset.i, j = +b.dataset.j;
-  if (a === "add-day") days.push({ name: "Day " + (days.length + 1), ex: [{ n: "", s: "3", r: "10", rest: "60s", note: "" }] });
+  let focus = null;
+  if (a === "add-day") { days.push({ name: "Day " + (days.length + 1), ex: [EX_NEW()] }); focus = `.pday[data-day="${days.length - 1}"] .dname`; }
   if (a === "rm-day") days.splice(i, 1);
-  if (a === "add-ex") days[i].ex.push({ n: "", s: "3", r: "10", rest: "60s", note: "" });
+  if (a === "dup-day") { days.splice(i + 1, 0, { ...clone(days[i]), name: (days[i].name || "Day") + " (copy)" }); }
+  if (a === "mv-day") { const k = i + Number(b.dataset.dir); if (k >= 0 && k < days.length) [days[i], days[k]] = [days[k], days[i]]; }
+  if (a === "add-ex") { (days[i].ex = days[i].ex || []).push(EX_NEW()); delete ui.closed["d:" + b.dataset.key + ":" + i]; focus = `.pday[data-day="${i}"] .exrow:last-child .exn`; }
   if (a === "rm-ex") days[i].ex.splice(j, 1);
+  if (a === "dup-ex") days[i].ex.splice(j + 1, 0, clone(days[i].ex[j]));
   if (a === "mv-ex") { const k = j + Number(b.dataset.dir), ex = days[i].ex; if (k >= 0 && k < ex.length) [ex[j], ex[k]] = [ex[k], ex[j]]; }
   d.dirty = true; render();
+  if (focus) document.querySelector(`[data-draft="${CSS.escape(b.dataset.key)}"] ${focus}`)?.focus();
 }
 async function saveProgram(btn) {
   const key = btn.dataset.key, d = ui.drafts[key]; if (!d) return;
@@ -1307,6 +1356,8 @@ document.addEventListener("click", e => {
   if (a === "portal-out") { closePortal(); location.hash = "#me"; return; }
   if (a === "sign-out") { firebase.auth().signOut(); return; }
   if (a === "reset-pass") { resetPass(); return; }
+  if (a === "fold") { setFold(b.closest("[data-fold]"), !!ui.closed[b.dataset.k]); return; }
+  if (a === "fold-all" || a === "fold-days") { const box = b.closest(a === "fold-all" ? ".aform" : ".peditor"); box.querySelectorAll(a === "fold-all" ? ".fold" : ".pday").forEach(el => setFold(el, b.dataset.open === "1")); return; }
   if (a === "pick-sw") { const f = b.closest("form"); f.querySelector("[name=accent]").value = b.dataset.a; f.querySelector("[name=second]").value = b.dataset.c; f.dispatchEvent(new Event("change")); return; }
   if (a === "pick-theme") { const f = b.closest("form"), t = THEMES.find(x => x.id === b.dataset.id); if (!t) return; f.querySelector("[name=accent]").value = t.accent; f.querySelector("[name=second]").value = t.second; f.querySelector(`[name=style][value="${t.style}"]`).checked = true; f.querySelector(`[name=look][value="${t.look}"]`).checked = true; f.dispatchEvent(new Event("change")); return; }
   if (a === "sec-move") { const li = b.closest("li"), dir = +b.dataset.dir; if (dir < 0 && li.previousElementSibling) li.parentNode.insertBefore(li, li.previousElementSibling); else if (dir > 0 && li.nextElementSibling) li.parentNode.insertBefore(li.nextElementSibling, li); b.focus(); return; }
@@ -1336,7 +1387,12 @@ document.addEventListener("click", e => {
   else if (a === "tab") { ui.tab[b.dataset.client] = b.dataset.t; render(); }
   else if (a === "discard") { delete ui.drafts[b.dataset.key]; render(); }
   else if (a === "save-assess") saveAssessment(b);
-  else if (["add-day", "rm-day", "add-ex", "rm-ex", "mv-ex"].includes(a)) editStructure(a, b);
+  else if (a === "rm-day") confirmThen(b, async () => editStructure(a, b));
+  else if (["add-day", "add-ex", "rm-ex", "mv-ex", "dup-ex", "dup-day", "mv-day"].includes(a)) editStructure(a, b);
+  else if (a === "add-assess") { const cid = b.dataset.client, st = "a" + Date.now().toString(36); ui.newAs[cid] = st; ui.ast[cid] = st; ui.tab[cid] = "assess"; render(); }
+  else if (a === "pick-assess") { ui.ast[b.dataset.client] = b.dataset.st; render(); }
+  else if (a === "cancel-assess") { delete ui.drafts[b.dataset.key]; delete ui.newAs[b.dataset.client]; delete ui.ast[b.dataset.client]; render(); }
+  else if (a === "del-assess") confirmThen(b, async () => { const cid = b.dataset.client, st = b.dataset.st; await S.db.doc("assessments/" + cid + "_" + st).delete(); delete ui.drafts["as:" + cid + "_" + st]; delete ui.ast[cid]; toast("Assessment deleted"); });
   else if (a === "close-editor") { const k = b.dataset.key; delete ui.drafts[k]; if (k.startsWith("tp:")) ui.editTpl = null; else for (const c in ui.editProg) if ("wp:" + ui.editProg[c] === k) delete ui.editProg[c]; render(); }
   else if (a === "save-prog") saveProgram(b);
   else if (a === "new-prog") newProgram(b);
@@ -1357,6 +1413,51 @@ document.addEventListener("submit", e => {
   if (e.target.id === "loginform") { e.preventDefault(); doLogin(e.target); }
   else if (e.target.id === "portalform") { e.preventDefault(); doPortalLogin(e.target); }
 });
+/* ---------- collapsible blocks ---------- */
+function setFold(el, open) {
+  if (!el) return; const k = el.dataset.fold;
+  if (open) delete ui.closed[k]; else ui.closed[k] = 1;
+  el.classList.toggle("open", open);
+  const body = el.querySelector(":scope > .fold-b"); if (body) body.hidden = !open;
+  el.querySelectorAll(':scope > .fold-h, :scope > .pdhead > .chevb').forEach(h => h.setAttribute("aria-expanded", open));
+}
+/* ---------- drag to reorder exercises (also between days) and days, with mouse or finger ---------- */
+document.addEventListener("pointerdown", e => {
+  const h = e.target.closest && e.target.closest("[data-drag]"); if (!h || e.button > 0) return;
+  const kind = h.dataset.drag, item = h.closest(kind === "ex" ? ".exrow" : ".pday"), box = item && item.closest("[data-draft]");
+  if (!item || !box) return;
+  e.preventDefault();
+  item.classList.add("dragging"); box.classList.add("is-dragging");
+  let lastY = e.clientY, raf = 0;
+  const edge = () => { if (lastY < 70) scrollBy(0, -14); else if (lastY > innerHeight - 70) scrollBy(0, 14); raf = requestAnimationFrame(edge); };
+  raf = requestAnimationFrame(edge);
+  const move = ev => {
+    lastY = ev.clientY;
+    const under = document.elementFromPoint(ev.clientX, ev.clientY); if (!under || !box.contains(under)) return;
+    if (kind === "ex") {
+      const row = under.closest(".exrow");
+      if (row && row !== item) { const r = row.getBoundingClientRect(); row.parentNode.insertBefore(item, ev.clientY < r.top + r.height / 2 ? row : row.nextSibling); return; }
+      const day = under.closest(".pday"); const list = day && day.querySelector(".exlist");
+      if (list && !list.contains(item) && !list.querySelector(".exrow")) { list.querySelector(".exempty")?.remove(); list.appendChild(item); }
+    } else {
+      const day = under.closest(".pday");
+      if (day && day !== item) { const r = day.getBoundingClientRect(); day.parentNode.insertBefore(item, ev.clientY < r.top + r.height / 2 ? day : day.nextSibling); }
+    }
+  };
+  const up = () => {
+    document.removeEventListener("pointermove", move); document.removeEventListener("pointerup", up); document.removeEventListener("pointercancel", up);
+    cancelAnimationFrame(raf); item.classList.remove("dragging"); box.classList.remove("is-dragging");
+    const d = ui.drafts[box.dataset.draft]; if (!d) return;
+    const old = clone(d.data.days || []), dayEls = [...box.querySelectorAll(".pday")];
+    const next = kind === "ex"
+      ? dayEls.map(pd => ({ ...old[+pd.dataset.day], ex: [...pd.querySelectorAll(".exrow")].map(r => old[+r.dataset.i].ex[+r.dataset.j]) }))
+      : dayEls.map(pd => old[+pd.dataset.day]);
+    if (JSON.stringify(next) !== JSON.stringify(old)) { d.data.days = next; d.dirty = true; }
+    render();
+  };
+  document.addEventListener("pointermove", move); document.addEventListener("pointerup", up); document.addEventListener("pointercancel", up);
+});
+
 /* ---------- moving strips: auto-scroll, plus swipe (touch) and drag (mouse) left or right ---------- */
 const still = matchMedia("(prefers-reduced-motion: reduce)");
 let reelLast = 0;
