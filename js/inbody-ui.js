@@ -135,7 +135,7 @@
         a = avatars[key] = { host, sig: JSON.stringify(o), view: null };
         a.ready = PTAvatar.mount(host, { ...o, mode: Object.values(o.seg).some(s => s.fatPct != null || s.fat != null) ? "fat" : "clay", onSex: sex => {
           const d = draftOf(key); if (!d) return; ibOf(d).sex = sex; d.dirty = true; document.querySelectorAll(`[data-draft="${CSS.escape(key)}"] .unsaved`).forEach(u => u.hidden = false);
-        } }).then(v => a.view = v).catch(e => { host.innerHTML = `<p class="meta">3D body couldn't load (${esc(e?.message || "error")}).</p>`; });
+        } }).then(v => a.view = v).catch(e => { a.failed = true; host.innerHTML = `<p class="meta">3D body couldn't load (${esc(e?.message || "error")}).</p>`; });
       }
       if (a.host.parentNode !== slot) slot.appendChild(a.host);   // re-attach the same canvas after a re-render (keeps WebGL alive)
       refresh(key);
@@ -145,7 +145,8 @@
   }
   let tmr = {};
   function refresh(key, later) {
-    const a = avatars[key]; if (!a || !a.view) { a && a.ready && a.ready.then(() => refresh(key)); return; }
+    const a = avatars[key]; if (!a || a.failed) return;
+    if (!a.view) { if (a.ready && !a.waiting) { a.waiting = true; a.ready.then(() => { a.waiting = false; if (a.view) refresh(key); }); } return; }
     clearTimeout(tmr[key]);
     tmr[key] = setTimeout(() => { const o = avatarOpts(key); if (!o) return; const sig = JSON.stringify(o); if (sig !== a.sig) { a.sig = sig; a.view.update(o); } }, later ? 350 : 0);
   }
