@@ -62,8 +62,8 @@
     // a segment's fat is judged against the body's overall fat, since overall softness already comes from F.fat
     const rel = f => clamp(Math.log(f / Math.max(0.3, Math.exp(F.fat * 0.9))), -0.8, 0.8);
     const P = {
-      arms: (m ? 1.06 : 1) + clamp((armM - 1) * 0.45, -0.15, 0.25) + rel(armF) * 0.12,
-      shoulders: (m ? 1.14 : 1) + clamp((A.tr.m - 1) * 0.35, -0.08, 0.14) + clamp((armM - 1) * 0.15, -0.04, 0.06),
+      arms: 1 + clamp((armM - 1) * 0.45, -0.15, 0.25) + rel(armF) * 0.12,
+      shoulders: (m ? 1.03 : 1) + clamp((A.tr.m - 1) * 0.35, -0.08, 0.14) + clamp((armM - 1) * 0.15, -0.04, 0.06),
       thighs: 1 + clamp((legM - 1) * 0.45, -0.15, 0.22) + rel(legF) * 0.12,
       calves: 1 + clamp((legM - 1) * 0.35, -0.12, 0.18) + rel(legF) * 0.06,
       waist: (m ? 0.96 : 1) + rel(A.tr.f) * 0.14,
@@ -153,7 +153,7 @@
         cShoe: { value: col("shoe") }, cHair: { value: col("hair") }, cLip: { value: col("lip") }, cBrow: { value: col("brow") },
         cIris: { value: col("iris") }, cSclera: { value: col("sclera") },
         uMid: { value: 0 }, uTwo: { value: 0 }, uShorts: { value: c.shorts ? 1 : 0 }, uHair: { value: 1 }, uFace: { value: c.face === false ? 0 : 1 }, uShoe: { value: c.barefoot ? 0 : 1 }, uDef: { value: 0 }, uBrief: { value: c.brief || 0 },
-        uCut: { value: new THREE.Vector2(c.cut || 57, 90) },
+        uCut: { value: new THREE.Vector2(c.cut || 57, c.rise || 90) },
         uTint: { value: 0 }, uSeg: { value: [0, 1, 2, 3, 4, 5].map(() => new THREE.Color(0xc7c2bd)) },
         rSkin: { value: 0.52 }, rCloth: { value: 0.8 },
       };
@@ -265,14 +265,15 @@ vec4 diffuseColor = vec4( base, opacity );`)
         const vid = i => {
           if (!map.has(i)) {
             map.set(i, pos.length / 3);
-            const o = (man ? 0.3 : 0.42) * Math.min(1, Math.max(0, Fb[i * 4 + 2] - 0.05) / 1.6);
+            const y = Pp[i * 3 + 1], sm = (a, b, t) => { const u = Math.min(1, Math.max(0, (t - a) / (b - a))); return u * u * (3 - 2 * u); };
+            const o = man ? (0.35 + 1.25 * sm(148, 158, y)) * (1 - 0.55 * sm(5, 10, Pp[i * 3 + 2])) * Math.min(1, Math.max(0, Fb[i * 4 + 2] - 0.05) / 0.9) : 0.42 * Math.min(1, Math.max(0, Fb[i * 4 + 2] - 0.05) / 1.6);
             pos.push(...[0, 1, 2].map(k => Pp[i * 3 + k] + (D ? D[i * 3 + k] : 0) + Nn[i * 3 + k] * o - h0.getComponent(k)));
           }
           return map.get(i);
         };
         for (let t = 0; t < idx.length; t += 3) { const a = idx[t], b = idx[t + 1], c = idx[t + 2]; if (ok(a) && ok(b) && ok(c)) tri.push(vid(a), vid(b), vid(c)); }
         const hg = new THREE.BufferGeometry(); hg.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); hg.setIndex(tri); hg.computeVertexNormals();
-        this.hairMat = new THREE.MeshStandardMaterial({ color: man ? "#2A1D15" : "#2E1F18", roughness: 0.7, metalness: 0 });
+        this.hairMat = new THREE.MeshStandardMaterial({ color: man ? "#3A281D" : "#2E1F18", roughness: 0.75, metalness: 0 });
         const shell = new THREE.Mesh(hg, this.hairMat); shell.castShadow = true; this.hair = [shell];
         if (!man) {
           const X0 = X.bun || [0, 7.5, -7.6];
@@ -311,9 +312,9 @@ vec4 diffuseColor = vec4( base, opacity );`)
         if (man) { more("waist", ex * 0.9); more("arms", ex * 0.25); more("thighs", ex * 0.2); I[M.belly] = Math.min(1.4, I[M.belly] + ex * 0.5); }
         else { more("waist", ex * 0.7); more("hips", ex * 0.6); more("thighs", ex * 0.4); more("arms", ex * 0.35); more("bust", ex * 0.35); more("calves", ex * 0.25); I[M.belly] = Math.min(1.1, I[M.belly] + ex * 0.3); }
         // his build blends MakeHuman's "max muscle, average weight" and "max muscle, min weight" by leanness
-        if (man && M.mHipFix != null) I[M.mHipFix] = 1;
+        if (man && M.mHipFix != null) I[M.mHipFix] = 0.4;
         const fm = M[man ? "mFaceM" : "mFaceF"]; if (fm != null) I[fm] = 1;   // smooth mannequin face
-        if (man && M.mMuscle != null) { const mu = clamp(Pt.muscle ?? 0.6, 0, 1.1), cut = clamp(Pt.cut ?? 0.4, 0, 1); I[M.mMuscle] = mu * (1 - cut); I[M.mLean] = mu * cut; }
+        if (man && M.mMuscle != null) { const mu = clamp(Pt.muscle ?? 0.6, 0, 1.1), cut = clamp(Pt.cut ?? 0.4, 0, 1); I[M.mMuscle] = (mu - 0.85) * 1.2; I[M.mLean] = cut * 0.5 * clamp(mu, 0.2, 1); }   // his base mesh is already athletic
         const armOut = clamp(fat, 0, 1.3) * 5 + Math.max(0, (Pt.hips ?? 1) - 1) * 18 + Math.max(0, (Pt.arms ?? 1) - 1) * 12 + Math.max(0, (Pt.waist ?? 1) - 1) * 10 + (man ? 1.5 : 0);
         this.pose({}, restDirs(armOut));
         this.bones[0].position.copy(this.HEAD[0]);
@@ -347,7 +348,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
   // mannequin look: smooth face without features, bare feet; briefs for him, the athletic set for her
   const SKIN = { dark: "#5E3B27", tan: "#B98563", light: "#E2BBA0" };
   const LOOK = {
-    m: { shorts: 1, cut: 73, brief: 0.95, face: false, barefoot: 1, skin: SKIN.tan, suit: "#283A6B", panel: "#283A6B", top: "#283A6B", shoe: "#ECECEC", hair: "#2A1D15", lip: "#A86E60", brow: "#2A1E18", iris: "#3E2B20", sclera: "#EFEBE6" },
+    m: { shorts: 1, cut: 72, brief: 1.1, rise: 93, face: false, barefoot: 1, skin: SKIN.tan, suit: "#283A6B", panel: "#283A6B", top: "#283A6B", shoe: "#ECECEC", hair: "#2A1D15", lip: "#A86E60", brow: "#2A1E18", iris: "#3E2B20", sclera: "#EFEBE6" },
     f: { face: false, barefoot: 1, skin: SKIN.tan, suit: "#1F2229", panel: "#2E323C", top: "#1F2229", shoe: "#ECECEC", hair: "#2E1F18", lip: "#B5705F", brow: "#33241C", iris: "#45302A", sclera: "#F2EEE8" },
   };
 
@@ -394,15 +395,15 @@ vec4 diffuseColor = vec4( base, opacity );`)
     const canvas = el.querySelector("canvas"), linesEl = el.querySelector("svg.lines"), labelsEl = el.querySelector(".labels");
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(Math.min(2, root.devicePixelRatio || 1));
-    renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
+    renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.15;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(30, 1, 0.05, 20);
-    scene.add(new THREE.HemisphereLight(0xf4f1ff, 0x4a4440, 1.35));
-    const key = new THREE.DirectionalLight(0xfff6ee, 2.3); key.position.set(-1.4, 2.4, 2.2); key.castShadow = true;
+    scene.add(new THREE.HemisphereLight(0xfbf8ff, 0x5a524c, 1.7));
+    const key = new THREE.DirectionalLight(0xfff6ee, 1.9); key.position.set(-0.9, 2.0, 2.8); key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024); Object.assign(key.shadow.camera, { left: -0.7, right: 0.7, top: 1.2, bottom: -0.2, near: 0.5, far: 6 }); key.shadow.bias = -0.0006; key.shadow.normalBias = 0.01;
     scene.add(key);
     const fill = new THREE.DirectionalLight(0xeef2ff, 1.1); fill.position.set(1.6, 1.0, 2.2); scene.add(fill);
-    const rim = new THREE.DirectionalLight(0xffffff, 1.7); rim.position.set(0.5, 1.8, -2.5); scene.add(rim);
+    const rim = new THREE.DirectionalLight(0xffffff, 1.1); rim.position.set(0.5, 1.8, -2.5); scene.add(rim);
     const rim2 = new THREE.DirectionalLight(0xffe7d6, 0.9); rim2.position.set(-1.8, 0.8, -1.5); scene.add(rim2);
     // floor: soft contact shadow + accent ring
     const accent = getComputedStyle(el).getPropertyValue("--accent").trim() || "#d6303a";
