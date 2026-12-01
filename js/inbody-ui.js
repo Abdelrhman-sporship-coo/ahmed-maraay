@@ -132,7 +132,7 @@
       if (!a) {
         const host = document.createElement("div"); host.className = "ib3d-host";
         a = avatars[key] = { host, sig: JSON.stringify(o), view: null };
-        a.ready = PTAvatar.mount(host, { ...o, mode: Object.values(o.seg).some(s => s.fatPct != null || s.fat != null) ? "fat" : "clay", onSex: sex => {
+        a.ready = PTAvatar.mount(host, { ...o, mode: "clay", onSex: sex => {
           const d = draftOf(key); if (!d) return; ibOf(d).sex = sex; d.dirty = true; document.querySelectorAll(`[data-draft="${CSS.escape(key)}"] .unsaved`).forEach(u => u.hidden = false);
         } }).then(v => a.view = v).catch(e => { a.failed = true; host.innerHTML = `<p class="meta">3D body couldn't load (${esc(e?.message || "error")}).</p>`; });
       }

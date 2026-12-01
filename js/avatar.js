@@ -8,7 +8,8 @@
            v.update({ sex: "f" });  v.destroy();
    seg   = { ra, la, tr, rl, ll } each { lean, leanPct, fat, fatPct }  (ra = client's right arm)
    marks = [{ r: "head"|"upper"|"lower"|"shoulders"|"pelvis"|"knees"|"feet", side: "L"|"R", s: 1..3, c: "#hex" }]
-           or [{ p: [x, y, z], ... }] in body units (feet at 0, top of head at 1, client's right = -x) */
+           or [{ p: [x, y, z], ... }] in cm (feet at 0, client's right = -x)
+   The look follows the assessment studio: light stage, cm grid board, posture lines, grey jumpsuit, five skin tones. */
 (function (root) {
   "use strict";
   const THREE_URL = "https://cdn.jsdelivr.net/npm/three@0.160.0/build/three.module.min.js";
@@ -146,16 +147,16 @@
 
     /* one shader paints skin, outfit, shoes, hair, eyes and lips; in a data mode it tints each body segment */
     function material(c) {
-      const m = new THREE.MeshPhysicalMaterial({ roughness: 0.6, metalness: 0, clearcoat: 0.12, clearcoatRoughness: 0.55, sheen: 0.25, sheenRoughness: 0.7, sheenColor: new THREE.Color(0xffe8dc) });
+      const m = new THREE.MeshStandardMaterial({ roughness: 0.62, metalness: 0 });
       const col = k => new THREE.Color(c[k] || "#888");
       const U = {
         cSkin: { value: col("skin") }, cSuit: { value: col("suit") }, cPanel: { value: col("panel") }, cTop: { value: col("top") },
         cShoe: { value: col("shoe") }, cHair: { value: col("hair") }, cLip: { value: col("lip") }, cBrow: { value: col("brow") },
         cIris: { value: col("iris") }, cSclera: { value: col("sclera") },
-        uMid: { value: 0 }, uTwo: { value: 0 }, uShorts: { value: c.shorts ? 1 : 0 }, uHair: { value: 1 }, uFace: { value: c.face === false ? 0 : 1 }, uShoe: { value: c.barefoot ? 0 : 1 }, uDef: { value: 0 }, uBrief: { value: c.brief || 0 },
+        uMid: { value: c.midriff ? 1 : 0 }, uTwo: { value: c.top2 ? 1 : 0 }, uShorts: { value: c.shorts ? 1 : 0 }, uHair: { value: c.noHair ? 0 : 1 }, uFace: { value: c.face === false ? 0 : 1 }, uShoe: { value: c.barefoot ? 0 : 1 }, uDef: { value: 0 }, uBrief: { value: c.brief || 0 },
         uCut: { value: new THREE.Vector2(c.cut || 57, c.rise || 90) },
         uTint: { value: 0 }, uSeg: { value: [0, 1, 2, 3, 4, 5].map(() => new THREE.Color(0xc7c2bd)) },
-        rSkin: { value: 0.52 }, rCloth: { value: 0.8 },
+        rSkin: { value: c.skinRough ?? 0.55 }, rCloth: { value: c.clothRough ?? 0.78 },
       };
       m.userData.U = U;
       m.onBeforeCompile = sh => {
@@ -215,13 +216,13 @@ vec4 diffuseColor = vec4( base, opacity );`)
           .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nif (uDef > 0.0) { const float e = 0.15; vec2 gr = vec2(defH(vP + vec3(e, 0.0, 0.0)) - defH(vP - vec3(e, 0.0, 0.0)), defH(vP + vec3(0.0, e, 0.0)) - defH(vP - vec3(0.0, e, 0.0))) * (uDef / (2.0 * e)); vec3 px = dFdx(vP), py = dFdy(vP); vec2 dh = vec2(dot(gr, px.xy) / max(length(px), 1e-4), dot(gr, py.xy) / max(length(py), 1e-4)); normal = bumpN(-vViewPosition, normal, dh, faceDirection); }")
           .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(rSkin, rCloth, clothAmt);");
       };
-      m.customProgramCacheKey = () => "ptbody-v1";
+      m.customProgramCacheKey = () => "ptbody-v2";
       return m;
     }
 
     /* standing rest pose: arms by the sides, legs under the hips (the source mesh is in an A-pose) */
     const SIDE = { L: 1, R: -1 };
-    function restDirs(arms) {
+    function restDirs(arms, legs = 0.045) {
       const d = {};
       for (const s of "LR") {
         const sd = SIDE[s], a = (9 + arms) * DEG;
@@ -229,7 +230,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
         d["upperarm01." + s] = up; d["upperarm02." + s] = up;
         const lo = new THREE.Vector3(sd * Math.sin(a - 4 * DEG), -1, 0.1).normalize();
         d["lowerarm01." + s] = lo; d["lowerarm02." + s] = lo; d["wrist." + s] = new THREE.Vector3(sd * 0.06, -1, 0.06).normalize();
-        d["upperleg01." + s] = new THREE.Vector3(sd * 0.045, -1, 0).normalize(); d["upperleg02." + s] = d["upperleg01." + s];
+        d["upperleg01." + s] = new THREE.Vector3(sd * legs, -1, 0).normalize(); d["upperleg02." + s] = d["upperleg01." + s];
         d["lowerleg01." + s] = new THREE.Vector3(sd * 0.012, -1, -0.025).normalize(); d["lowerleg02." + s] = d["lowerleg01." + s];
         d["foot." + s] = "keep";
       }
@@ -266,14 +267,14 @@ vec4 diffuseColor = vec4( base, opacity );`)
           if (!map.has(i)) {
             map.set(i, pos.length / 3);
             const y = Pp[i * 3 + 1], sm = (a, b, t) => { const u = Math.min(1, Math.max(0, (t - a) / (b - a))); return u * u * (3 - 2 * u); };
-            const o = man ? (0.35 + 1.25 * sm(148, 158, y)) * (1 - 0.55 * sm(5, 10, Pp[i * 3 + 2])) * Math.min(1, Math.max(0, Fb[i * 4 + 2] - 0.05) / 0.9) : 0.42 * Math.min(1, Math.max(0, Fb[i * 4 + 2] - 0.05) / 1.6);
+            const o = man ? (0.4 + 1.3 * sm(147, 158, y)) * Math.min(1, Math.max(0, Fb[i * 4 + 2] - 0.05) / 0.9) : 0.42 * Math.min(1, Math.max(0, Fb[i * 4 + 2] - 0.05) / 1.6);
             pos.push(...[0, 1, 2].map(k => Pp[i * 3 + k] + (D ? D[i * 3 + k] : 0) + Nn[i * 3 + k] * o - h0.getComponent(k)));
           }
           return map.get(i);
         };
         for (let t = 0; t < idx.length; t += 3) { const a = idx[t], b = idx[t + 1], c = idx[t + 2]; if (ok(a) && ok(b) && ok(c)) tri.push(vid(a), vid(b), vid(c)); }
         const hg = new THREE.BufferGeometry(); hg.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); hg.setIndex(tri); hg.computeVertexNormals();
-        this.hairMat = new THREE.MeshStandardMaterial({ color: man ? "#3A281D" : "#2E1F18", roughness: 0.75, metalness: 0 });
+        this.hairMat = new THREE.MeshStandardMaterial({ color: "#3A241B", roughness: 0.5, metalness: 0 });
         const shell = new THREE.Mesh(hg, this.hairMat); shell.castShadow = true; this.hair = [shell];
         if (!man) {
           const X0 = X.bun || [0, 7.5, -7.6];
@@ -312,13 +313,14 @@ vec4 diffuseColor = vec4( base, opacity );`)
         if (man) { more("waist", ex * 0.9); more("arms", ex * 0.25); more("thighs", ex * 0.2); I[M.belly] = Math.min(1.4, I[M.belly] + ex * 0.5); }
         else { more("waist", ex * 0.7); more("hips", ex * 0.6); more("thighs", ex * 0.4); more("arms", ex * 0.35); more("bust", ex * 0.35); more("calves", ex * 0.25); I[M.belly] = Math.min(1.1, I[M.belly] + ex * 0.3); }
         // his build blends MakeHuman's "max muscle, average weight" and "max muscle, min weight" by leanness
-        if (man && M.mHipFix != null) I[M.mHipFix] = 0.4;
-        const fm = M[man ? "mFaceM" : "mFaceF"]; if (fm != null) I[fm] = 1;   // smooth mannequin face
-        if (man && M.mMuscle != null) { const mu = clamp(Pt.muscle ?? 0.6, 0, 1.1), cut = clamp(Pt.cut ?? 0.4, 0, 1); I[M.mMuscle] = (mu - 0.85) * 1.2; I[M.mLean] = cut * 0.5 * clamp(mu, 0.2, 1); }   // his base mesh is already athletic
-        const armOut = clamp(fat, 0, 1.3) * 5 + Math.max(0, (Pt.hips ?? 1) - 1) * 18 + Math.max(0, (Pt.arms ?? 1) - 1) * 12 + Math.max(0, (Pt.waist ?? 1) - 1) * 10 + (man ? 1.5 : 0);
+        if (man && M.mHipFix != null) I[M.mHipFix] = 1;
+        if (man) I[M.bustUp] = I[M.bustDown] = 0;
+        // more lean mass than standard adds muscle, a lean body shows more definition (his base mesh is already athletic)
+        if (man && M.mMuscle != null) { const mu = clamp(Pt.muscle ?? 0.85, 0, 1.15), cut = clamp(Pt.cut ?? 0.45, 0, 1); I[M.mMuscle] = Math.max(0, mu - 0.85) * 1.2; I[M.mLean] = Math.max(0, cut - 0.45) * 0.6; }
+        const armOut = clamp(fat, 0, 1.3) * 5 + Math.max(0, (Pt.hips ?? 1) - 1) * 18 + Math.max(0, (Pt.arms ?? 1) - 1) * 12 + Math.max(0, (Pt.waist ?? 1) - 1) * 10 + 0;
         this.pose({}, restDirs(armOut));
         this.bones[0].position.copy(this.HEAD[0]);
-        this.mesh.updateMatrixWorld(true);
+                this.mesh.updateMatrixWorld(true);
         const v = new THREE.Vector3(); let low = Infinity;
         for (const i of (X.sole || [])) { this.mesh.getVertexPosition(i, v); low = Math.min(low, v.y); }
         this.inner.position.y = isFinite(low) ? -low : 0;
@@ -327,6 +329,15 @@ vec4 diffuseColor = vec4( base, opacity );`)
       // a surface point on the posed body, in this.group space
       point(i, out = new THREE.Vector3()) { this.mesh.getVertexPosition(i, out); out.y += this.inner.position.y; return out; }
       bonePoint(b, out = new THREE.Vector3()) { this.bones[BI[b]].getWorldPosition(out); return this.group.worldToLocal(out); }
+      // posture landmarks (skin points and joints) in this.group space, as in the assessment studio
+      landmarks() {
+        const L = {}, avg = list => { const s = new THREE.Vector3(), t = new THREE.Vector3(); list.forEach(i => s.add(this.point(i, t))); return s.multiplyScalar(1 / list.length); };
+        for (const k in (X.lm || {})) { const e = X.lm[k]; L[k] = e.side ? [avg(e.side[0]), avg(e.side[1])] : e.chain ? e.chain.map(avg) : avg(e.v); }
+        const bp = b => this.bonePoint(b);
+        for (const [k, b] of [["elbow", "lowerarm01"], ["wrist", "wrist"], ["hipJ", "upperleg01"], ["kneeJ", "lowerleg01"], ["ankleJ", "foot"]]) L[k] = ["L", "R"].map(s => bp(b + "." + s));
+        L.floorMid = new THREE.Vector3((L.ankleJ[0].x + L.ankleJ[1].x) / 2, 0, (L.ankleJ[0].z + L.ankleJ[1].z) / 2);
+        return L;
+      }
       dispose() { this.hair.forEach(m => m.geometry.dispose()); this.hairMat.dispose(); }
     }
     return { THREE, Body, material, LM };
@@ -344,91 +355,103 @@ vec4 diffuseColor = vec4( base, opacity );`)
     if (mode === "muscle") { const p = a.m * 100; return p < 90 ? COL.high : p <= 110 ? COL.ok : COL.strong; }
     const p = a.f * 100; return p < 80 ? COL.low : p <= 160 ? COL.ok : p <= 220 ? COL.high : COL.vhigh;
   }
-  // realistic look: skin, athletic outfit (shorts for him, the full set for her), white trainers
-  // mannequin look: smooth face without features, bare feet; briefs for him, the athletic set for her
-  const SKIN = { dark: "#5E3B27", tan: "#B98563", light: "#E2BBA0" };
-  const LOOK = {
-    m: { shorts: 1, cut: 72, brief: 1.1, rise: 93, face: false, barefoot: 1, skin: SKIN.tan, suit: "#283A6B", panel: "#283A6B", top: "#283A6B", shoe: "#ECECEC", hair: "#2A1D15", lip: "#A86E60", brow: "#2A1E18", iris: "#3E2B20", sclera: "#EFEBE6" },
-    f: { face: false, barefoot: 1, skin: SKIN.tan, suit: "#1F2229", panel: "#2E323C", top: "#1F2229", shoe: "#ECECEC", hair: "#2E1F18", lip: "#B5705F", brow: "#33241C", iris: "#45302A", sclera: "#F2EEE8" },
-  };
+  // the assessment-studio look: skin tones and outfits
+  const TONES = ["#F1CDB0", "#DDA987", "#B97A57", "#8A5636", "#5E3A24"];
+  const OUTFITS = [["jumpsuit", "Jumpsuit"], ["mannequin", "Mannequin"], ["white", "White set"]];
+  function lookOf(k, tone) {
+    const base = { skin: tone, shoe: "#F4F4F6", hair: "#3A241B", lip: "#B5655F", brow: "#3A241B", iris: "#4A3324", sclera: "#F2EEEA" };
+    if (k === "mannequin") return { ...base, skin: "#AEB0B8", suit: "#AEB0B8", panel: "#AEB0B8", top: "#AEB0B8", shoe: "#AEB0B8", face: false, noHair: true, skinRough: 0.42, clothRough: 0.42 };
+    if (k === "white") return { ...base, suit: "#EEEEF2", panel: "#EEEEF2", top: "#F6F6F8", top2: true, midriff: true, hair: "#1E1412", brow: "#1E1412" };
+    return { ...base, suit: "#BABCC3", panel: "#8C8E98", top: "#BABCC3" };
+  }
+  const toneOf = v => { const i = Number(v); return Number.isInteger(i) && TONES[i] ? i : { light: 0, tan: 2, dark: 4 }[v] ?? 1; };
 
   /* ---------- viewer ---------- */
   const fmt = (v, d = 1) => v == null ? "—" : (Math.round(v * 10 ** d) / 10 ** d).toString();
+  const STAGE = "#FAFAFE";
 
   const CSS = `
-  .pta{position:relative;width:100%;aspect-ratio:4/5;max-height:640px;min-height:360px;border-radius:18px;overflow:hidden;
-    background:radial-gradient(120% 80% at 50% 30%,color-mix(in srgb,var(--surface,#1b1b1b) 70%,#fff 6%),var(--bg,#0e0e0e) 75%);border:1px solid var(--line,rgba(127,127,127,.25));touch-action:none;user-select:none}
+  .pta{--st:${STAGE};--st-ink:#16162A;--st-muted:#62628A;--st-surf:#fff;--st-surf2:#ECECF7;--st-line:#DCDCEC;--st-grid:#E4E4F2;--st-grid2:#C6C6E2;--st-mark:#5454EA;--st-coral:#EB5454;--st-warn:#D63E3E;
+    position:relative;width:100%;border-radius:18px;overflow:hidden;background:var(--st);color:var(--st-ink);
+    border:1px solid var(--st-line);box-shadow:0 1px 2px rgba(20,20,60,.06),0 6px 20px rgba(20,20,60,.06);user-select:none;font-family:Montserrat,Cairo,system-ui,sans-serif}
+  .pta .cbox{position:relative;width:100%;aspect-ratio:4/5;max-height:620px;min-height:360px;touch-action:pan-y}
   .pta canvas{display:block;width:100%;height:100%;cursor:grab}.pta canvas:active{cursor:grabbing}
-  .pta .bar{position:absolute;left:10px;right:10px;top:10px;display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;pointer-events:none}
-  .pta .grp{display:flex;gap:2px;padding:3px;border-radius:999px;background:color-mix(in srgb,var(--bg,#000) 70%,transparent);backdrop-filter:blur(8px);pointer-events:auto;border:1px solid var(--line,rgba(127,127,127,.25))}
-  .pta .grp button{all:unset;cursor:pointer;font:600 12px/1 system-ui,sans-serif;padding:7px 11px;border-radius:999px;color:var(--muted,#aaa)}
-  .pta .grp button[aria-pressed=true]{background:var(--accent,#d6303a);color:var(--accent-ink,#fff)}
-  .pta .tones{position:absolute;right:10px;bottom:10px}
-  .pta .tone button{padding:5px}.pta .tone i{display:block;width:16px;height:16px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
-  .pta .tone button[aria-pressed=true]{background:transparent;box-shadow:0 0 0 2px var(--accent,#d6303a)}
-  .pta .views{position:absolute;bottom:10px;left:10px}
-  .pta .lbl{position:absolute;pointer-events:none;font:600 11px/1.25 system-ui,sans-serif;color:var(--ink,var(--text,#eee));background:color-mix(in srgb,var(--bg,#000) 78%,transparent);
-    border:1px solid var(--line,rgba(127,127,127,.3));border-left:3px solid var(--c);padding:5px 8px;border-radius:8px;white-space:nowrap;backdrop-filter:blur(6px);transition:opacity .2s}
-  .pta .lbl b{display:block;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted,#aaa);font-weight:700}
-  .pta svg.lines{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
-  .pta .legend2{position:absolute;left:10px;bottom:52px;display:flex;flex-direction:column;gap:4px;font:600 11px system-ui,sans-serif;color:var(--muted,#aaa);pointer-events:none}
+  .pta .pta-top,.pta .pta-bot{display:flex;flex-wrap:wrap;gap:6px;justify-content:space-between;align-items:center;padding:10px 10px 0}.pta .pta-bot{padding:0 10px 10px}
+  .pta .pta-top>div,.pta .pta-bot>div{display:flex;flex-wrap:wrap;gap:6px}
+  .pta .grp{display:inline-flex;gap:3px;padding:3px;border-radius:12px;background:var(--st-surf2);pointer-events:auto}
+  .pta .grp button{all:unset;cursor:pointer;font:600 12px/1 Montserrat,system-ui,sans-serif;padding:7px 10px;border-radius:9px;color:var(--st-ink)}
+  .pta .grp button[aria-pressed=true]{background:var(--st-surf);color:var(--st-mark);box-shadow:0 1px 3px rgba(0,0,0,.12)}
+    .pta .tone button{padding:5px}.pta .tone i{display:block;width:16px;height:16px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(0,0,0,.15)}
+  .pta .tone button[aria-pressed=true]{background:var(--st-surf);box-shadow:0 0 0 2px var(--st-mark)}
+  .pta .pta-lbl{position:absolute;pointer-events:none;font:600 11px/1.25 Montserrat,system-ui,sans-serif;color:var(--st-ink);background:color-mix(in srgb,var(--st-surf) 88%,transparent);
+    border:1px solid var(--st-line);border-left:3px solid var(--c);padding:5px 8px;border-radius:8px;white-space:nowrap;transition:opacity .2s}
+  .pta .pta-lbl b{display:block;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--st-muted);font-weight:700}
+  .pta svg.lines,.pta svg.ov{position:absolute;inset:0;width:100%!important;max-width:none!important;height:100%;margin:0!important;pointer-events:none;overflow:visible}
+  .pta .legend2{position:absolute;left:10px;bottom:10px;pointer-events:none;display:flex;flex-direction:column;gap:4px;font:600 11px Montserrat,system-ui,sans-serif;color:var(--st-muted)}
   .pta .legend2 i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:-1px}
-  .pta .stat{position:absolute;right:12px;bottom:52px;text-align:right;font:600 11px/1.5 system-ui,sans-serif;color:var(--muted,#aaa);pointer-events:none}
-  .pta .stat b{display:inline;color:var(--ink,var(--text,#eee));font-size:15px}.pta .stat div{white-space:nowrap}
-  .pta .load{position:absolute;inset:0;display:grid;place-items:center;font:600 13px system-ui,sans-serif;color:var(--muted,#aaa)}
-  @media (max-width:520px){.pta .lbl{font-size:10px;padding:4px 6px}.pta .legend2,.pta .stat{bottom:50px}}`;
+  .pta .pta-stat{position:absolute;right:12px;top:8px;pointer-events:none;text-align:right;font:600 11px/1.5 Montserrat,system-ui,sans-serif;color:var(--st-muted)}
+  .pta .pta-stat b{display:inline;color:var(--st-ink);font-size:15px}.pta .pta-stat div{white-space:nowrap}
+  .pta .load{position:absolute;inset:0;display:grid;place-items:center;font:600 13px system-ui,sans-serif;color:var(--st-muted)}
+  @media (max-width:520px){.pta .pta-lbl{font-size:10px;padding:4px 6px}.pta .grp button{padding:6px 7px;font-size:11px}}`;
   function injectCss() { if (document.getElementById("pta-css")) return; const s = document.createElement("style"); s.id = "pta-css"; s.textContent = CSS; document.head.appendChild(s); }
+  const store = { get(k, d) { try { return localStorage.getItem(k) ?? d; } catch (e) { return d; } }, set(k, v) { try { localStorage.setItem(k, v); } catch (e) {} } };
 
   async function mount(el, opts) {
     injectCss();
     el.classList.add("pta");
     el.innerHTML = `<div class="load">Building 3D body…</div>`;
     const LIB = await loadLib(), THREE = LIB.THREE;
-    let skin0 = "tan"; try { skin0 = localStorage.getItem("pta-skin") || "tan"; } catch (e) {}
-    let o = { mode: "clay", skin: skin0, ...opts };
-    el.innerHTML = `<canvas aria-label="3D body model. Drag to turn it."></canvas><svg class="lines"></svg>
-      <div class="bar"><div class="grp sex"><button data-sex="m">Male</button><button data-sex="f">Female</button></div>
-        <div class="grp mode"><button data-mode="clay">Body</button><button data-mode="muscle">Muscle</button><button data-mode="fat">Fat</button></div></div>
-      <div class="legend2"></div><div class="stat"></div><div class="labels"></div>
-<div class="grp tone tones">${Object.entries(SKIN).map(([k, c]) => `<button data-skin="${k}" aria-label="${k} skin" title="${k} skin"><i style="background:${c}"></i></button>`).join("")}</div>
-      <div class="grp views"><button data-view="0">Front</button><button data-view="90">Side</button><button data-view="180">Back</button></div>`;
-    const canvas = el.querySelector("canvas"), linesEl = el.querySelector("svg.lines"), labelsEl = el.querySelector(".labels");
-    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
+    let o = { mode: "clay", tone: toneOf(store.get("pta-tone", "1")), outfit: store.get("pta-outfit", "jumpsuit"), lines: store.get("pta-lines", "1") === "1", ...opts };
+    if (opts && opts.skin != null && opts.tone == null) o.tone = toneOf(opts.skin);
+    el.innerHTML = `<div class="pta-top"><div><div class="grp views"><button data-view="0">Front</button><button data-view="-90">Side</button><button data-view="180">Back</button></div>
+          <div class="grp lns"><button data-lines="1">Lines</button></div></div>
+        <div><div class="grp sex"><button data-sex="m">Male</button><button data-sex="f">Female</button></div>
+          <div class="grp mode"><button data-mode="clay">Body</button><button data-mode="muscle">Muscle</button><button data-mode="fat">Fat</button></div></div></div>
+      <div class="cbox"><canvas aria-label="3D body model. Drag to turn it."></canvas><svg class="ov"></svg><svg class="lines"></svg><div class="labels"></div><div class="legend2"></div><div class="pta-stat"></div></div>
+      <div class="pta-bot"><div class="grp outfit">${OUTFITS.map(([k, t]) => `<button data-outfit="${k}">${t}</button>`).join("")}</div>
+        <div class="grp tone tones">${TONES.map((c, i) => `<button data-tone="${i}" aria-label="Skin tone ${i + 1}" title="Skin tone ${i + 1}"><i style="background:${c}"></i></button>`).join("")}</div></div>`;
+    const box = el.querySelector(".cbox");
+    const canvas = el.querySelector("canvas"), linesEl = el.querySelector("svg.lines"), ovEl = el.querySelector("svg.ov"), labelsEl = el.querySelector(".labels");
+    const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, preserveDrawingBuffer: true });
     renderer.setPixelRatio(Math.min(2, root.devicePixelRatio || 1));
-    renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.15;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-    const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(30, 1, 0.05, 20);
-    scene.add(new THREE.HemisphereLight(0xfbf8ff, 0x5a524c, 1.7));
-    const key = new THREE.DirectionalLight(0xfff6ee, 1.9); key.position.set(-0.9, 2.0, 2.8); key.castShadow = true;
-    key.shadow.mapSize.set(1024, 1024); Object.assign(key.shadow.camera, { left: -0.7, right: 0.7, top: 1.2, bottom: -0.2, near: 0.5, far: 6 }); key.shadow.bias = -0.0006; key.shadow.normalBias = 0.01;
-    scene.add(key);
-    const fill = new THREE.DirectionalLight(0xeef2ff, 1.1); fill.position.set(1.6, 1.0, 2.2); scene.add(fill);
-    const rim = new THREE.DirectionalLight(0xffffff, 1.1); rim.position.set(0.5, 1.8, -2.5); scene.add(rim);
-    const rim2 = new THREE.DirectionalLight(0xffe7d6, 0.9); rim2.position.set(-1.8, 0.8, -1.5); scene.add(rim2);
-    // floor: soft contact shadow + accent ring
-    const accent = getComputedStyle(el).getPropertyValue("--accent").trim() || "#d6303a";
-    const tex = (() => { const c = document.createElement("canvas"); c.width = c.height = 256; const g = c.getContext("2d"); const gr = g.createRadialGradient(128, 128, 0, 128, 128, 128);
-      gr.addColorStop(0, "rgba(0,0,0,.55)"); gr.addColorStop(0.45, "rgba(0,0,0,.25)"); gr.addColorStop(1, "rgba(0,0,0,0)"); g.fillStyle = gr; g.fillRect(0, 0, 256, 256); return new THREE.CanvasTexture(c); })();
-    const shadowDisc = new THREE.Mesh(new THREE.PlaneGeometry(0.75, 0.55), new THREE.MeshBasicMaterial({ map: tex, transparent: true, depthWrite: false }));
-    shadowDisc.rotation.x = -Math.PI / 2; shadowDisc.position.y = 0.001; scene.add(shadowDisc);
-    const ring = new THREE.Mesh(new THREE.RingGeometry(0.3, 0.305, 96), new THREE.MeshBasicMaterial({ color: new THREE.Color(accent), transparent: true, opacity: 0.85 }));
-    ring.rotation.x = -Math.PI / 2; ring.position.y = 0.0015; scene.add(ring);
-    const ring2 = new THREE.Mesh(new THREE.RingGeometry(0.32, 0.322, 96), new THREE.MeshBasicMaterial({ color: new THREE.Color(accent), transparent: true, opacity: 0.3 }));
-    ring2.rotation.x = -Math.PI / 2; ring2.position.y = 0.0015; scene.add(ring2);
-    const recv = new THREE.Mesh(new THREE.PlaneGeometry(3, 3), new THREE.ShadowMaterial({ opacity: 0.22 })); recv.rotation.x = -Math.PI / 2; recv.receiveShadow = true; scene.add(recv);
+    // studio: light stage, front light that follows the camera, soft floor shadow, a cm grid board behind the body
+    const scene = new THREE.Scene(); scene.background = new THREE.Color(STAGE);
+    const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 3000); scene.add(cam);
+    scene.add(new THREE.HemisphereLight("#ffffff", "#b4b4d6", 1.9));
+    const key = new THREE.DirectionalLight("#ffffff", 1.9); key.position.set(160, 240, 420); cam.add(key); key.target.position.set(0, 0, -600); cam.add(key.target);
+    const sun = new THREE.DirectionalLight("#ffffff", 0.9); sun.position.set(60, 320, 120); sun.castShadow = true;
+    sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -150, right: 150, top: 150, bottom: -150, near: 10, far: 700 }); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.5; scene.add(sun);
+    const rim = new THREE.DirectionalLight("#9a9aff", 0.9); rim.position.set(-200, 180, -400); cam.add(rim); rim.target.position.set(0, 0, -600); cam.add(rim.target);
+    const floor = new THREE.Mesh(new THREE.CircleGeometry(220, 64), new THREE.ShadowMaterial({ opacity: 0.16 }));
+    floor.rotation.x = -Math.PI / 2; floor.receiveShadow = true; scene.add(floor);
+    const gcv = document.createElement("canvas"); gcv.width = 560; gcv.height = 840;
+    const gridTex = new THREE.CanvasTexture(gcv); gridTex.colorSpace = THREE.SRGBColorSpace;
+    const gridMesh = new THREE.Mesh(new THREE.PlaneGeometry(140, 210), new THREE.MeshBasicMaterial({ map: gridTex })); scene.add(gridMesh);
+    (function drawGrid() {
+      const g = gcv.getContext("2d"), W = gcv.width, H = gcv.height, px = W / 140;
+      g.fillStyle = STAGE; g.fillRect(0, 0, W, H);
+      for (let c = 0; c <= 140; c += 5) { g.strokeStyle = c % 10 ? "#E4E4F2" : "#C6C6E2"; g.lineWidth = c % 10 ? 1 : 1.5; g.beginPath(); g.moveTo(c * px, 0); g.lineTo(c * px, H); g.stroke(); }
+      for (let c = 0; c <= 210; c += 5) { const y = H - c * px; g.strokeStyle = c % 10 ? "#E4E4F2" : "#C6C6E2"; g.lineWidth = c % 10 ? 1 : 1.5; g.beginPath(); g.moveTo(0, y); g.lineTo(W, y); g.stroke(); }
+      g.fillStyle = "#62628A"; g.font = "600 13px Montserrat, system-ui, sans-serif";
+      for (let c = 50; c <= 200; c += 50) g.fillText(c + " cm", 6, H - c * px - 5);
+      g.strokeStyle = "#C6C6E2"; g.lineWidth = 2.5; g.beginPath(); g.moveTo(W / 2, 0); g.lineTo(W / 2, H); g.stroke();
+      gridTex.needsUpdate = true;
+    })();
 
-    const body = new THREE.Group(); scene.add(body);
-    const mats = { m: LIB.material(LOOK.m), f: LIB.material(LOOK.f) };
-    let figure = null, F = null, anchors = {};
-    const markGroup = new THREE.Group(); body.add(markGroup);
+    const mat = LIB.material(lookOf("jumpsuit", TONES[1]));
+    let figure = null, F = null, anchors = {}, LMK = null, H = 170;
+    const markGroup = new THREE.Group(); scene.add(markGroup);
     const sexOf = () => o.sex === "f" ? "f" : "m";
+    const toWorld = (p, out = new THREE.Vector3()) => out.copy(p).applyMatrix4(figure.group.matrixWorld);
 
-    // a posture mark sits on a skin point of the posed body; marks given as p use body units directly
+    // a posture mark sits on a skin point of the posed body; marks given as p are in cm (feet at 0, client's right = -x)
     function markPos(m, out) {
       const L = m.r && LIB.LM[m.r];
       if (L && figure) {
         const list = Array.isArray(L) ? L : L[m.side];
-        if (list) { figure.point(list[0], out).applyMatrix4(figure.group.matrix); out.z += 0.004; return out; }
+        if (list) { toWorld(figure.point(list[0], out), out); out.z += 0.6; return out; }
       }
       return m.p ? out.set(m.p[0], m.p[1], m.p[2]) : null;
     }
@@ -441,118 +464,176 @@ vec4 diffuseColor = vec4( base, opacity );`)
       }
       for (const m of list) {
         const at = markPos(m, new THREE.Vector3()); if (!at) continue;
-        const col = new THREE.Color(m.c || "#e0a82e"), r = 0.007 + 0.0025 * (m.s || 1);
+        const col = new THREE.Color(m.c || "#e0a82e"), r = 1.5 + 0.55 * (m.s || 1);
         const dot = new THREE.Mesh(new THREE.SphereGeometry(r, 20, 14), new THREE.MeshBasicMaterial({ color: col }));
         const halo = new THREE.Mesh(new THREE.SphereGeometry(r * 2.1, 20, 14), new THREE.MeshBasicMaterial({ color: col, transparent: true, opacity: 0.28, depthWrite: false }));
         dot.position.copy(at); halo.position.copy(at); markGroup.add(halo, dot);
       }
     }
-    let rotY = 0.35, rotTarget = rotY, tilt = 0.06, zoom = 1, auto = true, raf = 0, dead = false;
+    let az = 0, azTarget = 0, zoom = 1, panY = 0, raf = 0, dead = false;
 
     function frame() {
-      const w = el.clientWidth || 400, h = el.clientHeight || 500;
-      renderer.setSize(w, h, false); cam.aspect = w / h;
-      const fit = Math.max(0.66 / (2 * Math.tan(cam.fov * Math.PI / 360) * cam.aspect), 1.3 / (2 * Math.tan(cam.fov * Math.PI / 360)));
-      const dist = fit * 1.05 / zoom;
-      const ty = 0.45 + (1 - 1 / zoom) * 0.3;
-      cam.position.set(0, ty + Math.sin(tilt) * dist, Math.cos(tilt) * dist); cam.lookAt(0, ty, 0); cam.updateProjectionMatrix();
+      const w = box.clientWidth || 400, h = box.clientHeight || 500, a = w / h, sc = H / 165;
+      renderer.setSize(w, h, false);
+      let hh = 103 * sc; const needW = 92 * sc; if (hh * a < needW / 2) hh = needW / 2 / a;
+      cam.left = -hh * a; cam.right = hh * a; cam.top = hh; cam.bottom = -hh; cam.zoom = zoom; cam.updateProjectionMatrix();
+      const r = az * Math.PI / 180, D = 900, cy = 88 * sc + panY;
+      cam.position.set(Math.sin(r) * D, cy, Math.cos(r) * D); cam.lookAt(0, cy, 0);
+      gridMesh.position.set(-Math.sin(r) * 60, 105, -Math.cos(r) * 60); gridMesh.rotation.set(0, r, 0);   // true cm, whatever the height
     }
     function paint() {
-      const U = mats[sexOf()].userData.U;
+      const U = mat.userData.U, c = lookOf(o.outfit, TONES[o.tone] || TONES[1]);
+      for (const k of ["skin", "suit", "panel", "top", "shoe", "hair", "lip", "brow", "iris", "sclera"]) U["c" + k[0].toUpperCase() + k.slice(1)].value.set(c[k]);
+      U.uMid.value = c.midriff ? 1 : 0; U.uTwo.value = c.top2 ? 1 : 0; U.uHair.value = c.noHair ? 0 : 1; U.uFace.value = c.face === false ? 0 : 1;
+      U.rSkin.value = c.skinRough ?? 0.55; U.rCloth.value = c.clothRough ?? 0.78;
       U.uTint.value = o.mode === "clay" ? 0 : 0.86;
-      U.cSkin.value.set(SKIN[o.skin] || SKIN.tan);
-      const Pt = parts(F); U.uDef.value = sexOf() === "m" ? 0.7 * clamp(Pt.muscle, 0, 1) * Math.min(1, Pt.cut * 1.6) : 0;
-      GROUP_SEG.forEach((s, i) => { const c = s ? segColor(F, s, o.mode) : [0.8, 0.77, 0.74]; U.uSeg.value[i].setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace); });
+      if (figure) { figure.hair.forEach(m => m.visible = !c.noHair); figure.hairMat.color.set(c.hair); }
+      GROUP_SEG.forEach((s, i) => { const cc = s ? segColor(F, s, o.mode) : [0.8, 0.77, 0.74]; U.uSeg.value[i].setRGB(cc[0], cc[1], cc[2], THREE.SRGBColorSpace); });
     }
     function rebuild() {
       F = factors(o);
       const sex = sexOf();
       if (!figure || figure.sex !== sex) {
-        if (figure) { body.remove(figure.group); figure.dispose(); }
-        figure = new LIB.Body(sex, mats[sex]); body.add(figure.group);
+        if (figure) { scene.remove(figure.group); figure.dispose(); }
+        figure = new LIB.Body(sex, mat); scene.add(figure.group);
       }
       figure.update(F.fat, { ...parts(F), ...(o.parts || {}) });
-      figure.group.scale.setScalar(1 / figure.height); body.updateMatrixWorld(true);   // keeps skin points and bone points consistent
-      // label anchors on the body (client's right = -x), in body units
-      const bp = (b, dx, dz) => { const v = figure.bonePoint(b).applyMatrix4(figure.group.matrix); return [v.x + dx, v.y, v.z + dz]; };
+      H = F.h * 100;
+      figure.group.scale.setScalar(H / figure.height); figure.group.updateMatrixWorld(true);
+      LMK = figure.landmarks();
+      // label anchors on the body (client's right = -x), in cm
+      const bp = (b, dx, dz) => { const v = toWorld(figure.bonePoint(b)); return [v.x + dx, v.y, v.z + dz]; };
       const mid = (a, b) => a.map((x, i) => (x + b[i]) / 2);
       anchors = {
-        ra: mid(bp("upperarm02.R", -0.03, 0), bp("lowerarm01.R", -0.03, 0)), la: mid(bp("upperarm02.L", 0.03, 0), bp("lowerarm01.L", 0.03, 0)),
-        tr: bp("spine02", 0.02, 0.07), rl: mid(bp("upperleg02.R", 0, 0.05), bp("lowerleg01.R", 0, 0.05)), ll: mid(bp("upperleg02.L", 0, 0.05), bp("lowerleg01.L", 0, 0.05)),
+        ra: mid(bp("upperarm02.R", -5, 0), bp("lowerarm01.R", -5, 0)), la: mid(bp("upperarm02.L", 5, 0), bp("lowerarm01.L", 5, 0)),
+        tr: bp("spine02", 3, 12), rl: mid(bp("upperleg02.R", 0, 8), bp("lowerleg01.R", 0, 8)), ll: mid(bp("upperleg02.L", 0, 8), bp("lowerleg01.L", 0, 8)),
       };
       paint(); ui(); drawMarks();
     }
+    const viewName = () => { const a = ((az % 360) + 360) % 360; if (a < 45 || a > 315) return "front"; if (a >= 135 && a <= 225) return "back"; return a > 180 ? "side-r" : "side-l"; };
     function ui() {
       el.querySelectorAll("[data-sex]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.sex === sexOf())));
       el.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === o.mode)));
-      el.querySelectorAll("[data-skin]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.skin === (SKIN[o.skin] ? o.skin : "tan"))));
+      el.querySelectorAll("[data-tone]").forEach(b => b.setAttribute("aria-pressed", String(Number(b.dataset.tone) === o.tone)));
+      el.querySelectorAll("[data-outfit]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.outfit === o.outfit)));
+      el.querySelector(".tones").style.display = o.outfit === "mannequin" ? "none" : "";
+      el.querySelector("[data-lines]").setAttribute("aria-pressed", String(!!o.lines));
+      syncViews();
       const lg = el.querySelector(".legend2"), seg = o.seg || {};
       lg.innerHTML = o.mode === "muscle" ? [["Below standard", COL.high], ["Standard", COL.ok], ["Above standard", COL.strong]].map(([t, c]) => `<span><i style="background:rgb(${c.map(v => v * 255 | 0)})"></i>${t}</span>`).join("")
         : o.mode === "fat" ? [["Low", COL.low], ["Standard", COL.ok], ["High", COL.high], ["Very high", COL.vhigh]].map(([t, c]) => `<span><i style="background:rgb(${c.map(v => v * 255 | 0)})"></i>${t}</span>`).join("") : "";
-      const st = el.querySelector(".stat"), bmi = n(o.weight) && n(o.height) ? n(o.weight) / (n(o.height) / 100) ** 2 : null;
+      const st = el.querySelector(".pta-stat"), bmi = n(o.weight) && n(o.height) ? n(o.weight) / (n(o.height) / 100) ** 2 : null;
       st.innerHTML = [n(o.weight) != null && `<b>${fmt(n(o.weight))}</b> kg`, n(o.pbf) != null && `<b>${fmt(n(o.pbf))}</b>% fat`, bmi && `BMI <b>${fmt(bmi)}</b>`].filter(Boolean).map(x => `<div>${x}</div>`).join("");
       labelsEl.innerHTML = o.mode === "clay" ? "" : SEGS.map(s => {
         const v = seg[s] || {}, Fs = F.f[s], c = segColor(F, s, o.mode).map(x => x * 255 | 0);
         const kg = o.mode === "muscle" ? n(v.lean) : n(v.fat), pct = o.mode === "muscle" ? (n(v.leanPct) ?? (n(v.lean) != null ? Fs.m * 100 : null)) : (n(v.fatPct) ?? (n(v.fat) != null ? Fs.f * 100 : null));
         const txt = [kg != null && fmt(kg, 2) + " kg", pct != null && fmt(pct) + "%"].filter(Boolean).join(" · ") || "—";
-        return `<div class="lbl" data-s="${s}" style="--c:rgb(${c})"><b>${SEG_NAME[s]}</b>${txt}</div>`;
+        return `<div class="pta-lbl" data-s="${s}" style="--c:rgb(${c})"><b>${SEG_NAME[s]}</b>${txt}</div>`;
       }).join("");
       linesEl.innerHTML = "";
     }
+    let lastView = "";
+    function syncViews() {
+      const v = viewName(); lastView = v;
+      el.querySelectorAll("[data-view]").forEach(b => b.setAttribute("aria-pressed", String({ "0": "front", "-90": "side-r", "180": "back" }[b.dataset.view] === v)));
+    }
     const v3 = new THREE.Vector3();
+    const scr = p => { toWorld(p, v3).project(cam); return [(v3.x + 1) / 2 * box.clientWidth, (1 - v3.y) / 2 * box.clientHeight]; };
     function placeLabels() {
-      const W = el.clientWidth, H = el.clientHeight; let svg = "";
-      labelsEl.querySelectorAll(".lbl").forEach(l => {
-        const a = anchors[l.dataset.s]; if (!a) return; v3.set(a[0], a[1], a[2]).applyMatrix4(body.matrixWorld);
-        const front = Math.cos(rotY) * a[2] - Math.sin(rotY) * a[0] > -0.02 || l.dataset.s === "tr";
-        v3.project(cam); const x = (v3.x + 1) / 2 * W, y = (1 - v3.y) / 2 * H;
+      const W = box.clientWidth, Hh = box.clientHeight, r = az * Math.PI / 180; let svg = "";
+      labelsEl.querySelectorAll(".pta-lbl").forEach(l => {
+        const a = anchors[l.dataset.s]; if (!a) return;
+        const front = a[0] * Math.sin(r) + a[2] * Math.cos(r) > -3 || l.dataset.s === "tr";
+        v3.set(a[0], a[1], a[2]).project(cam); const x = (v3.x + 1) / 2 * W, y = (1 - v3.y) / 2 * Hh;
         const left = x < W / 2, lw = l.offsetWidth, lh = l.offsetHeight;
         const lx = l.dataset.s === "tr" ? (left ? Math.max(8, x - lw - 70) : Math.min(W - lw - 8, x + 70)) : left ? Math.max(8, x - lw - 60) : Math.min(W - lw - 8, x + 60);
-        const ly = Math.max(52, Math.min(H - lh - 56, y - lh / 2 + (l.dataset.s === "tr" ? 24 : 0)));
+        const ly = Math.max(56, Math.min(Hh - lh - 8, y - lh / 2 + (l.dataset.s === "tr" ? 24 : 0)));
         l.style.transform = `translate(${lx}px,${ly}px)`; l.style.left = "0"; l.style.top = "0"; l.style.opacity = front ? 1 : 0.35;
         const ex = left ? lx + lw : lx, ey = ly + lh / 2;
         svg += `<line x1="${ex}" y1="${ey}" x2="${x}" y2="${y}" stroke="${l.style.getPropertyValue("--c")}" stroke-width="1.2" opacity="${front ? 0.9 : 0.3}"/><circle cx="${x}" cy="${y}" r="3" fill="${l.style.getPropertyValue("--c")}" opacity="${front ? 1 : 0.3}"/>`;
       });
       linesEl.innerHTML = svg;
     }
+    // posture lines and landmarks, as in the assessment studio (level lines front and back, plumb line and side chain)
+    function drawOverlay() {
+      if (!LMK || !o.lines || o.mode !== "clay") { ovEl.innerHTML = ""; return; }
+      const L = LMK, v = viewName(), P = scr, ext = (a, b, e) => { let [x1, y1] = P(a), [x2, y2] = P(b); if (e) { const dx = x2 - x1, dy = y2 - y1, l = Math.hypot(dx, dy) || 1; x1 -= dx / l * e; y1 -= dy / l * e; x2 += dx / l * e; y2 += dy / l * e; } return [x1, y1, x2, y2]; };
+      const line = (a, b, e = 0, dash = false, col = "var(--st-mark)") => { const [x1, y1, x2, y2] = ext(a, b, e); return `<line x1="${x1}" y1="${y1}" x2="${x2}" y2="${y2}" stroke="${col}" stroke-width="1.6" ${dash ? 'stroke-dasharray="4 4"' : ""} opacity=".9"/>`; };
+      const dot = p => { const [x, y] = P(p); return `<circle cx="${x}" cy="${y}" r="4.2" fill="var(--st-surf)" stroke="var(--st-mark)" stroke-width="2"/>`; };
+      const label = (p, txt, bad, dx = 10) => { const [x, y] = P(p); return `<text x="${x + dx}" y="${y - 6}" font-size="11.5" font-weight="700" font-family="Montserrat,system-ui,sans-serif" fill="${bad ? "var(--st-warn)" : "var(--st-muted)"}" ${dx < 0 ? 'text-anchor="end"' : ""} paint-order="stroke" stroke="var(--st)" stroke-width="3">${txt}</text>`; };
+      const tiltDeg = (a, c) => Math.atan2(a.y - c.y, Math.abs(a.x - c.x) || 1e-6) * 180 / Math.PI;
+      const plumb = base => { const top = base.clone(); top.y = figure.height * 1.04; return line(base, top, 0, true, "var(--st-coral)"); };
+      let s = "";
+      if (v === "front") {
+        s += plumb(L.floorMid);
+        [["eye", "Eyes"], ["acromion", "Shoulders"], ["asis", "Hips"], ["kneeFront", "Knees"], ["ankleFront", "Ankles"]].forEach(([k, nm]) => {
+          const [l, r] = L[k]; s += line(r, l, 22); const d = tiltDeg(l, r);
+          s += label(l, `${nm} ${Math.abs(d).toFixed(1)}°${Math.abs(d) > 0.4 ? (d > 0 ? " L up" : " R up") : ""}`, Math.abs(d) > 1.5, 26);
+        });
+        [0, 1].forEach(i => { s += line(L.hipJ[i], L.kneeJ[i]) + line(L.kneeJ[i], L.ankleJ[i]); });
+        ["headTop", "chin"].forEach(k => s += dot(L[k]));
+        ["eye", "acromion", "elbow", "wrist", "asis", "kneeFront", "ankleFront"].forEach(k => L[k].forEach(p => s += dot(p)));
+      } else if (v === "back") {
+        s += plumb(L.floorMid);
+        [["acromion", "Shoulders"], ["scapula", "Shoulder blades"], ["psis", "Pelvis"], ["kneeBack", "Knee creases"]].forEach(([k, nm]) => {
+          const [l, r] = L[k]; s += line(l, r, 22); const d = tiltDeg(l, r); s += label(r, `${nm} ${Math.abs(d).toFixed(1)}°`, Math.abs(d) > 1.5, 26);
+        });
+        s += `<polyline points="${L.spine.map(P).map(p => p.join(",")).join(" ")}" fill="none" stroke="var(--st-mark)" stroke-width="2"/>`;
+        L.spine.forEach(p => s += dot(p));
+        [0, 1].forEach(i => { s += line(L.calfBack[i], L.heel[i]); });
+        ["acromion", "scapula", "psis", "glutealFold", "kneeBack", "calfBack", "heel"].forEach(k => L[k].forEach(p => s += dot(p)));
+      } else {
+        const i = v === "side-r" ? 1 : 0, dir = v === "side-r" ? 1 : -1;
+        const base = L.ankleSide[i].clone(); base.z += 1.5; base.y = 0;
+        s += plumb(base);
+        const chain = [L.ear[i], L.shoulderSide[i], L.troch[i], L.kneeSide[i], L.ankleSide[i]];
+        s += `<polyline points="${chain.map(P).map(p => p.join(",")).join(" ")}" fill="none" stroke="var(--st-mark)" stroke-width="2"/>`;
+        s += line(L.asis[i], L.psis[i], 10);
+        chain.forEach(p => s += dot(p)); [L.asis[i], L.psis[i], L.c7, L.chin].forEach(p => s += dot(p));
+        [[L.ear[i], "Ear"], [L.shoulderSide[i], "Shoulder"], [L.troch[i], "Hip"], [L.kneeSide[i], "Knee"]].forEach(([p, nm]) => s += label(p, nm, false, 14 * dir));
+      }
+      ovEl.innerHTML = s;
+    }
     function loop() {
       if (dead) return;
       raf = requestAnimationFrame(loop);
-      if (auto) rotTarget += 0.004;
-      rotY += (rotTarget - rotY) * 0.16;
-      body.rotation.y = rotY; body.updateMatrixWorld();
-      frame(); renderer.render(scene, cam); placeLabels();
+      if (Math.abs(azTarget - az) > 0.05) az += (azTarget - az) * 0.14; else az = azTarget;
+      frame(); renderer.render(scene, cam); placeLabels(); drawOverlay();
+      if (viewName() !== lastView) syncViews();
     }
-    // interaction: drag to turn, wheel / pinch to zoom, double-click to reset
+    // interaction: drag to turn, wheel / pinch to zoom, drag up and down to look along the body when zoomed, double-click to reset
     const pts = new Map(); let lastPinch = 0;
-    canvas.addEventListener("pointerdown", e => { canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); auto = false; });
+    canvas.addEventListener("pointerdown", e => { canvas.setPointerCapture(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]); });
     canvas.addEventListener("pointermove", e => {
       if (!pts.has(e.pointerId)) return;
       const [px, py] = pts.get(e.pointerId); pts.set(e.pointerId, [e.clientX, e.clientY]);
-      if (pts.size === 1) { rotTarget += (e.clientX - px) * 0.011; tilt = clamp(tilt + (e.clientY - py) * 0.004, -0.25, 0.6); }
+      if (pts.size === 1) { az = azTarget = az - (e.clientX - px) * 0.5; if (zoom > 1) panY = clamp(panY + (e.clientY - py) * 0.4 / zoom, -80, 80); }
       else if (pts.size === 2) { const [a, b] = [...pts.values()], d = Math.hypot(a[0] - b[0], a[1] - b[1]); if (lastPinch) zoom = clamp(zoom * d / lastPinch, 1, 2.6); lastPinch = d; }
     });
     const up = e => { pts.delete(e.pointerId); if (pts.size < 2) lastPinch = 0; };
     canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up);
-    canvas.addEventListener("wheel", e => { e.preventDefault(); zoom = clamp(zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08), 1, 2.6); auto = false; }, { passive: false });
-    canvas.addEventListener("dblclick", () => { zoom = 1; tilt = 0.06; rotTarget = Math.round(rotTarget / (2 * Math.PI)) * 2 * Math.PI; });
+    canvas.addEventListener("wheel", e => { e.preventDefault(); zoom = clamp(zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08), 1, 2.6); if (zoom === 1) panY = 0; }, { passive: false });
+    canvas.addEventListener("dblclick", () => { zoom = 1; panY = 0; });
     el.addEventListener("click", e => {
       const b = e.target.closest("button"); if (!b || !el.contains(b)) return;
       if (b.dataset.sex) { o.sex = b.dataset.sex; rebuild(); o.onSex && o.onSex(o.sex); }
       else if (b.dataset.mode) { o.mode = b.dataset.mode; paint(); ui(); }
-      else if (b.dataset.skin) { o.skin = b.dataset.skin; try { localStorage.setItem("pta-skin", o.skin); } catch (e) {} paint(); ui(); }
-      else if (b.dataset.view != null) { auto = false; const t = Number(b.dataset.view) * Math.PI / 180, base = Math.round(rotTarget / (2 * Math.PI)) * 2 * Math.PI; rotTarget = base - t; }
+      else if (b.dataset.tone != null) { o.tone = Number(b.dataset.tone); store.set("pta-tone", o.tone); paint(); ui(); }
+      else if (b.dataset.outfit) { o.outfit = b.dataset.outfit; store.set("pta-outfit", o.outfit); paint(); ui(); }
+      else if (b.dataset.lines) { o.lines = !o.lines; store.set("pta-lines", o.lines ? "1" : "0"); ui(); }
+      else if (b.dataset.view != null) { let d = Number(b.dataset.view) - (((az % 360) + 360) % 360); if (d > 180) d -= 360; if (d < -180) d += 360; azTarget = az + d; }
     });
-    const ro = new ResizeObserver(() => frame()); ro.observe(el);
+    const ro = new ResizeObserver(() => frame()); ro.observe(box);
     rebuild(); loop();
     return {
       update(next) {
         const shape = x => JSON.stringify({ ...x, marks: 0, onSex: 0 });
         const before = shape(o); o = { ...o, ...next };
+        if (next && next.skin != null && next.tone == null) o.tone = toneOf(next.skin);
         if (shape(o) !== before) rebuild(); else drawMarks();
       },
       snapshot() { renderer.render(scene, cam); return canvas.toDataURL("image/png"); },
-      destroy() { dead = true; cancelAnimationFrame(raf); ro.disconnect(); figure && figure.dispose(); mats.m.dispose(); mats.f.dispose(); renderer.dispose(); el.innerHTML = ""; },
+      destroy() { dead = true; cancelAnimationFrame(raf); ro.disconnect(); figure && figure.dispose(); mat.dispose(); gridTex.dispose(); renderer.dispose(); el.innerHTML = ""; },
     };
   }
 
