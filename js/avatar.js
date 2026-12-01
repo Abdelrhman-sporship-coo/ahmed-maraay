@@ -62,15 +62,18 @@
     // a segment's fat is judged against the body's overall fat, since overall softness already comes from F.fat
     const rel = f => clamp(Math.log(f / Math.max(0.3, Math.exp(F.fat * 0.9))), -0.8, 0.8);
     const P = {
-      arms: 1 + clamp((armM - 1) * 0.45, -0.15, 0.25) + rel(armF) * 0.12,
-      shoulders: (m ? 1.05 : 1) + clamp((A.tr.m - 1) * 0.35, -0.08, 0.14) + clamp((armM - 1) * 0.15, -0.04, 0.06),
+      arms: (m ? 1.06 : 1) + clamp((armM - 1) * 0.45, -0.15, 0.25) + rel(armF) * 0.12,
+      shoulders: (m ? 1.14 : 1) + clamp((A.tr.m - 1) * 0.35, -0.08, 0.14) + clamp((armM - 1) * 0.15, -0.04, 0.06),
       thighs: 1 + clamp((legM - 1) * 0.45, -0.15, 0.22) + rel(legF) * 0.12,
       calves: 1 + clamp((legM - 1) * 0.35, -0.12, 0.18) + rel(legF) * 0.06,
-      waist: 1 + rel(A.tr.f) * 0.14,
-      hips: 1 + rel(legF) * (m ? 0.05 : 0.09),
+      waist: (m ? 0.96 : 1) + rel(A.tr.f) * 0.14,
+      hips: (m ? 0.92 : 1) + rel(legF) * (m ? 0.05 : 0.09),
       bust: m ? 1 : 1 + clamp(F.fat * 0.08, -0.08, 0.12),
+      // muscle build: an athletic base, more with more lean mass; leanness shows the definition
+      muscle: clamp(0.85 + (avg(armM, legM) * 0.5 + A.tr.m * 0.5 - 1) * 1.2 - Math.max(0, F.fat) * 0.6, 0, 1.15),
+      cut: clamp(0.45 - F.fat * 0.7, 0, 1),
     };
-    for (const k in P) P[k] = clamp(P[k], 0.82, 1.4);
+    for (const k in P) if (k !== "muscle" && k !== "cut") P[k] = clamp(P[k], 0.82, 1.4);
     return P;
   }
 
@@ -143,14 +146,14 @@
 
     /* one shader paints skin, outfit, shoes, hair, eyes and lips; in a data mode it tints each body segment */
     function material(c) {
-      const m = new THREE.MeshStandardMaterial({ roughness: 0.6, metalness: 0 });
+      const m = new THREE.MeshPhysicalMaterial({ roughness: 0.6, metalness: 0, clearcoat: 0.12, clearcoatRoughness: 0.55, sheen: 0.25, sheenRoughness: 0.7, sheenColor: new THREE.Color(0xffe8dc) });
       const col = k => new THREE.Color(c[k] || "#888");
       const U = {
         cSkin: { value: col("skin") }, cSuit: { value: col("suit") }, cPanel: { value: col("panel") }, cTop: { value: col("top") },
         cShoe: { value: col("shoe") }, cHair: { value: col("hair") }, cLip: { value: col("lip") }, cBrow: { value: col("brow") },
         cIris: { value: col("iris") }, cSclera: { value: col("sclera") },
-        uMid: { value: 0 }, uTwo: { value: 0 }, uShorts: { value: c.shorts ? 1 : 0 }, uHair: { value: 1 }, uFace: { value: 1 },
-        uCut: { value: new THREE.Vector2(57, 90) },
+        uMid: { value: 0 }, uTwo: { value: 0 }, uShorts: { value: c.shorts ? 1 : 0 }, uHair: { value: 1 }, uFace: { value: c.face === false ? 0 : 1 }, uShoe: { value: c.barefoot ? 0 : 1 }, uDef: { value: 0 }, uBrief: { value: c.brief || 0 },
+        uCut: { value: new THREE.Vector2(c.cut || 57, 90) },
         uTint: { value: 0 }, uSeg: { value: [0, 1, 2, 3, 4, 5].map(() => new THREE.Color(0xc7c2bd)) },
         rSkin: { value: 0.52 }, rCloth: { value: 0.8 },
       };
@@ -158,15 +161,35 @@
       m.onBeforeCompile = sh => {
         Object.assign(sh.uniforms, U);
         sh.vertexShader = sh.vertexShader
-          .replace("#include <common>", "#include <common>\nattribute vec4 fA; attribute vec4 fB; attribute vec3 sA; attribute vec3 sB; varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY;")
-          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvA = fA; vB = fB; vSA = sA; vSB = sB; vY = position.y;");
+          .replace("#include <common>", "#include <common>\nattribute vec4 fA; attribute vec4 fB; attribute vec3 sA; attribute vec3 sB; varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY; varying float vX; varying vec3 vP;")
+          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvA = fA; vB = fB; vSA = sA; vSB = sB; vY = position.y; vX = position.x; vP = position;");
         sh.fragmentShader = sh.fragmentShader
           .replace("#include <common>", `#include <common>
-varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY;
+varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY; varying float vX; varying vec3 vP;
+uniform float uDef;
+float gs(float d, float w) { return exp(-d * d / (w * w)); }
+// muscle definition as a height field on the rest-pose body (abs, pecs, the V lines), used as a bump
+float defH(vec3 p) {
+  float ax = abs(p.x), h = 0.0;
+  float absY = smoothstep(95.5, 97.0, p.y) * (1.0 - smoothstep(109.0, 110.5, p.y)), absX = 1.0 - smoothstep(6.5, 8.0, ax);
+  h -= 0.5 * gs(p.x, 0.7) * smoothstep(92.0, 96.0, p.y) * (1.0 - smoothstep(121.0, 123.0, p.y));
+  h -= 0.32 * (gs(p.y - 100.6, 0.8) + gs(p.y - 104.1, 0.8) + gs(p.y - 107.6, 0.8)) * absX * absY;
+  h -= 0.45 * gs(ax - 7.6, 1.1) * absY;
+  h -= 0.55 * gs(p.y - (109.8 + 0.035 * ax * ax), 1.2) * smoothstep(0.5, 2.0, ax) * (1.0 - smoothstep(12.0, 15.0, ax));
+  float t = clamp((p.y - 88.0) / 9.0, 0.0, 1.0);
+  h -= 0.4 * gs(ax - mix(3.5, 8.5, t), 0.9) * smoothstep(87.0, 89.0, p.y) * (1.0 - smoothstep(96.5, 98.0, p.y));
+  return h * smoothstep(7.0, 11.0, p.z);
+}
+vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDir) {
+  vec3 sx = normalize(dFdx(surf_pos)), sy = normalize(dFdy(surf_pos));
+  vec3 r1 = cross(sy, surf_norm), r2 = cross(surf_norm, sx);
+  float det = dot(sx, r1) * faceDir;
+  return normalize(abs(det) * surf_norm - sign(det) * (dHdxy.x * r1 + dHdxy.y * r2));
+}
 uniform vec3 cSkin, cSuit, cPanel, cTop, cShoe, cHair, cLip, cBrow, cIris, cSclera;
 uniform vec3 uSeg[6];
 uniform vec2 uCut;
-uniform float uMid, uFace, uTwo, uHair, uShorts, uTint, rSkin, rCloth;
+uniform float uMid, uFace, uTwo, uHair, uShorts, uTint, uShoe, uBrief, rSkin, rCloth;
 float edge(float f, float w) { float d = max(fwidth(f) * 0.9 + w, 1e-4); return smoothstep(-d, d, f); }`)
           .replace("vec4 diffuseColor = vec4( diffuse, opacity );", `
 float suit = edge(vA.x, 0.0), panel = edge(vA.y, 0.0) * suit, shoe = edge(vA.z, 0.0);
@@ -174,10 +197,10 @@ float top = edge(vA.w, 0.0);
 vec3 cloth = mix(cSuit, cTop, uTwo * top);
 if (uMid > 0.5) suit *= max(top, 1.0 - edge(vA.w + 6.0, 0.0));
 // shorts: only the band between mid-thigh and the waist
-if (uShorts > 0.5) { suit *= edge(vY - uCut.x, 0.0) * (1.0 - edge(vY - uCut.y, 0.0)); panel *= suit; }
+if (uShorts > 0.5) { suit *= edge(vY - uCut.x - uBrief * abs(vX), 0.0) * (1.0 - edge(vY - uCut.y, 0.0)); panel *= suit; }
 vec3 base = mix(cSkin, cloth, suit);
 base = mix(base, cPanel, panel * (1.0 - uTwo));
-base = mix(base, cShoe, shoe);
+shoe *= uShoe; base = mix(base, cShoe, shoe);
 if (uTint > 0.0) {
   vec3 sc = uSeg[0] * vSA.x + uSeg[1] * vSA.y + uSeg[2] * vSA.z + uSeg[3] * vSB.x + uSeg[4] * vSB.y + uSeg[5] * vSB.z;
   base = mix(base, sc, uTint * (1.0 - vSA.x));
@@ -186,9 +209,10 @@ base = mix(base, cLip, edge(vB.x, 0.0) * uFace * 0.85 * (1.0 - uTint * 0.7));
 base = mix(base, cBrow, edge(vB.y, 0.0) * uFace * 0.9);
 float hair = smoothstep(-0.7, 0.5, vB.z) * uHair;
 base = mix(base, cHair, hair);
-if (vB.w > -0.5) { base = uFace > 0.5 ? mix(cSclera, cIris, edge(vB.w, 0.0)) : cSkin; base *= 1.0 - 0.8 * edge(vB.w - 0.31, 0.0) * uFace; }
+if (vB.w > -0.5 && uFace > 0.5) { base = uFace > 0.5 ? mix(cSclera, cIris, edge(vB.w, 0.0)) : cSkin; base *= 1.0 - 0.8 * edge(vB.w - 0.31, 0.0) * uFace; }
 float clothAmt = max(max(suit, shoe), hair * 0.6) * (1.0 - uTint * 0.5);
 vec4 diffuseColor = vec4( base, opacity );`)
+          .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nif (uDef > 0.0) { const float e = 0.15; vec2 gr = vec2(defH(vP + vec3(e, 0.0, 0.0)) - defH(vP - vec3(e, 0.0, 0.0)), defH(vP + vec3(0.0, e, 0.0)) - defH(vP - vec3(0.0, e, 0.0))) * (uDef / (2.0 * e)); vec3 px = dFdx(vP), py = dFdy(vP); vec2 dh = vec2(dot(gr, px.xy) / max(length(px), 1e-4), dot(gr, py.xy) / max(length(py), 1e-4)); normal = bumpN(-vViewPosition, normal, dh, faceDirection); }")
           .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(rSkin, rCloth, clothAmt);");
       };
       m.customProgramCacheKey = () => "ptbody-v1";
@@ -248,7 +272,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
         };
         for (let t = 0; t < idx.length; t += 3) { const a = idx[t], b = idx[t + 1], c = idx[t + 2]; if (ok(a) && ok(b) && ok(c)) tri.push(vid(a), vid(b), vid(c)); }
         const hg = new THREE.BufferGeometry(); hg.setAttribute("position", new THREE.Float32BufferAttribute(pos, 3)); hg.setIndex(tri); hg.computeVertexNormals();
-        this.hairMat = new THREE.MeshStandardMaterial({ color: man ? "#1E1511" : "#2E1F18", roughness: 0.55, metalness: 0 });
+        this.hairMat = new THREE.MeshStandardMaterial({ color: man ? "#2A1D15" : "#2E1F18", roughness: 0.7, metalness: 0 });
         const shell = new THREE.Mesh(hg, this.hairMat); shell.castShadow = true; this.hair = [shell];
         if (!man) {
           const X0 = X.bun || [0, 7.5, -7.6];
@@ -286,6 +310,10 @@ vec4 diffuseColor = vec4( base, opacity );`)
         const more = (k, ww) => { if (!I[M[k + "Down"]]) I[M[k + "Up"]] = Math.min(2.2, I[M[k + "Up"]] + ww); };
         if (man) { more("waist", ex * 0.9); more("arms", ex * 0.25); more("thighs", ex * 0.2); I[M.belly] = Math.min(1.4, I[M.belly] + ex * 0.5); }
         else { more("waist", ex * 0.7); more("hips", ex * 0.6); more("thighs", ex * 0.4); more("arms", ex * 0.35); more("bust", ex * 0.35); more("calves", ex * 0.25); I[M.belly] = Math.min(1.1, I[M.belly] + ex * 0.3); }
+        // his build blends MakeHuman's "max muscle, average weight" and "max muscle, min weight" by leanness
+        if (man && M.mHipFix != null) I[M.mHipFix] = 1;
+        const fm = M[man ? "mFaceM" : "mFaceF"]; if (fm != null) I[fm] = 1;   // smooth mannequin face
+        if (man && M.mMuscle != null) { const mu = clamp(Pt.muscle ?? 0.6, 0, 1.1), cut = clamp(Pt.cut ?? 0.4, 0, 1); I[M.mMuscle] = mu * (1 - cut); I[M.mLean] = mu * cut; }
         const armOut = clamp(fat, 0, 1.3) * 5 + Math.max(0, (Pt.hips ?? 1) - 1) * 18 + Math.max(0, (Pt.arms ?? 1) - 1) * 12 + Math.max(0, (Pt.waist ?? 1) - 1) * 10 + (man ? 1.5 : 0);
         this.pose({}, restDirs(armOut));
         this.bones[0].position.copy(this.HEAD[0]);
@@ -316,9 +344,11 @@ vec4 diffuseColor = vec4( base, opacity );`)
     const p = a.f * 100; return p < 80 ? COL.low : p <= 160 ? COL.ok : p <= 220 ? COL.high : COL.vhigh;
   }
   // realistic look: skin, athletic outfit (shorts for him, the full set for her), white trainers
+  // mannequin look: smooth face without features, bare feet; briefs for him, the athletic set for her
+  const SKIN = { dark: "#5E3B27", tan: "#B98563", light: "#E2BBA0" };
   const LOOK = {
-    m: { shorts: 1, skin: "#C1906F", suit: "#1D2027", panel: "#2B2F38", top: "#1D2027", shoe: "#ECECEC", hair: "#1E1511", lip: "#A86E60", brow: "#2A1E18", iris: "#3E2B20", sclera: "#EFEBE6" },
-    f: { skin: "#C99A7A", suit: "#1F2229", panel: "#2E323C", top: "#1F2229", shoe: "#ECECEC", hair: "#2E1F18", lip: "#B5705F", brow: "#33241C", iris: "#45302A", sclera: "#F2EEE8" },
+    m: { shorts: 1, cut: 73, brief: 0.95, face: false, barefoot: 1, skin: SKIN.tan, suit: "#283A6B", panel: "#283A6B", top: "#283A6B", shoe: "#ECECEC", hair: "#2A1D15", lip: "#A86E60", brow: "#2A1E18", iris: "#3E2B20", sclera: "#EFEBE6" },
+    f: { face: false, barefoot: 1, skin: SKIN.tan, suit: "#1F2229", panel: "#2E323C", top: "#1F2229", shoe: "#ECECEC", hair: "#2E1F18", lip: "#B5705F", brow: "#33241C", iris: "#45302A", sclera: "#F2EEE8" },
   };
 
   /* ---------- viewer ---------- */
@@ -332,7 +362,10 @@ vec4 diffuseColor = vec4( base, opacity );`)
   .pta .grp{display:flex;gap:2px;padding:3px;border-radius:999px;background:color-mix(in srgb,var(--bg,#000) 70%,transparent);backdrop-filter:blur(8px);pointer-events:auto;border:1px solid var(--line,rgba(127,127,127,.25))}
   .pta .grp button{all:unset;cursor:pointer;font:600 12px/1 system-ui,sans-serif;padding:7px 11px;border-radius:999px;color:var(--muted,#aaa)}
   .pta .grp button[aria-pressed=true]{background:var(--accent,#d6303a);color:var(--accent-ink,#fff)}
-  .pta .views{position:absolute;bottom:10px;left:50%;transform:translateX(-50%)}
+  .pta .tones{position:absolute;right:10px;bottom:10px}
+  .pta .tone button{padding:5px}.pta .tone i{display:block;width:16px;height:16px;border-radius:50%;box-shadow:inset 0 0 0 1px rgba(255,255,255,.25)}
+  .pta .tone button[aria-pressed=true]{background:transparent;box-shadow:0 0 0 2px var(--accent,#d6303a)}
+  .pta .views{position:absolute;bottom:10px;left:10px}
   .pta .lbl{position:absolute;pointer-events:none;font:600 11px/1.25 system-ui,sans-serif;color:var(--ink,var(--text,#eee));background:color-mix(in srgb,var(--bg,#000) 78%,transparent);
     border:1px solid var(--line,rgba(127,127,127,.3));border-left:3px solid var(--c);padding:5px 8px;border-radius:8px;white-space:nowrap;backdrop-filter:blur(6px);transition:opacity .2s}
   .pta .lbl b{display:block;font-size:10px;letter-spacing:.06em;text-transform:uppercase;color:var(--muted,#aaa);font-weight:700}
@@ -350,11 +383,13 @@ vec4 diffuseColor = vec4( base, opacity );`)
     el.classList.add("pta");
     el.innerHTML = `<div class="load">Building 3D body…</div>`;
     const LIB = await loadLib(), THREE = LIB.THREE;
-    let o = { mode: "clay", ...opts };
+    let skin0 = "tan"; try { skin0 = localStorage.getItem("pta-skin") || "tan"; } catch (e) {}
+    let o = { mode: "clay", skin: skin0, ...opts };
     el.innerHTML = `<canvas aria-label="3D body model. Drag to turn it."></canvas><svg class="lines"></svg>
       <div class="bar"><div class="grp sex"><button data-sex="m">Male</button><button data-sex="f">Female</button></div>
         <div class="grp mode"><button data-mode="clay">Body</button><button data-mode="muscle">Muscle</button><button data-mode="fat">Fat</button></div></div>
       <div class="legend2"></div><div class="stat"></div><div class="labels"></div>
+<div class="grp tone tones">${Object.entries(SKIN).map(([k, c]) => `<button data-skin="${k}" aria-label="${k} skin" title="${k} skin"><i style="background:${c}"></i></button>`).join("")}</div>
       <div class="grp views"><button data-view="0">Front</button><button data-view="90">Side</button><button data-view="180">Back</button></div>`;
     const canvas = el.querySelector("canvas"), linesEl = el.querySelector("svg.lines"), labelsEl = el.querySelector(".labels");
     const renderer = new THREE.WebGLRenderer({ canvas, antialias: true, alpha: true, preserveDrawingBuffer: true });
@@ -362,11 +397,11 @@ vec4 diffuseColor = vec4( base, opacity );`)
     renderer.outputColorSpace = THREE.SRGBColorSpace; renderer.toneMapping = THREE.ACESFilmicToneMapping; renderer.toneMappingExposure = 1.05;
     renderer.shadowMap.enabled = true; renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     const scene = new THREE.Scene(), cam = new THREE.PerspectiveCamera(30, 1, 0.05, 20);
-    scene.add(new THREE.HemisphereLight(0xf4f1ff, 0x3a3532, 1.0));
+    scene.add(new THREE.HemisphereLight(0xf4f1ff, 0x4a4440, 1.35));
     const key = new THREE.DirectionalLight(0xfff6ee, 2.3); key.position.set(-1.4, 2.4, 2.2); key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024); Object.assign(key.shadow.camera, { left: -0.7, right: 0.7, top: 1.2, bottom: -0.2, near: 0.5, far: 6 }); key.shadow.bias = -0.0006; key.shadow.normalBias = 0.01;
     scene.add(key);
-    const fill = new THREE.DirectionalLight(0xdde6ff, 0.75); fill.position.set(2, 1.2, 1.5); scene.add(fill);
+    const fill = new THREE.DirectionalLight(0xeef2ff, 1.1); fill.position.set(1.6, 1.0, 2.2); scene.add(fill);
     const rim = new THREE.DirectionalLight(0xffffff, 1.7); rim.position.set(0.5, 1.8, -2.5); scene.add(rim);
     const rim2 = new THREE.DirectionalLight(0xffe7d6, 0.9); rim2.position.set(-1.8, 0.8, -1.5); scene.add(rim2);
     // floor: soft contact shadow + accent ring
@@ -424,6 +459,8 @@ vec4 diffuseColor = vec4( base, opacity );`)
     function paint() {
       const U = mats[sexOf()].userData.U;
       U.uTint.value = o.mode === "clay" ? 0 : 0.86;
+      U.cSkin.value.set(SKIN[o.skin] || SKIN.tan);
+      const Pt = parts(F); U.uDef.value = sexOf() === "m" ? 0.7 * clamp(Pt.muscle, 0, 1) * Math.min(1, Pt.cut * 1.6) : 0;
       GROUP_SEG.forEach((s, i) => { const c = s ? segColor(F, s, o.mode) : [0.8, 0.77, 0.74]; U.uSeg.value[i].setRGB(c[0], c[1], c[2], THREE.SRGBColorSpace); });
     }
     function rebuild() {
@@ -433,7 +470,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
         if (figure) { body.remove(figure.group); figure.dispose(); }
         figure = new LIB.Body(sex, mats[sex]); body.add(figure.group);
       }
-      figure.update(F.fat, parts(F));
+      figure.update(F.fat, { ...parts(F), ...(o.parts || {}) });
       figure.group.scale.setScalar(1 / figure.height); body.updateMatrixWorld(true);   // keeps skin points and bone points consistent
       // label anchors on the body (client's right = -x), in body units
       const bp = (b, dx, dz) => { const v = figure.bonePoint(b).applyMatrix4(figure.group.matrix); return [v.x + dx, v.y, v.z + dz]; };
@@ -447,6 +484,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
     function ui() {
       el.querySelectorAll("[data-sex]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.sex === sexOf())));
       el.querySelectorAll("[data-mode]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.mode === o.mode)));
+      el.querySelectorAll("[data-skin]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.skin === (SKIN[o.skin] ? o.skin : "tan"))));
       const lg = el.querySelector(".legend2"), seg = o.seg || {};
       lg.innerHTML = o.mode === "muscle" ? [["Below standard", COL.high], ["Standard", COL.ok], ["Above standard", COL.strong]].map(([t, c]) => `<span><i style="background:rgb(${c.map(v => v * 255 | 0)})"></i>${t}</span>`).join("")
         : o.mode === "fat" ? [["Low", COL.low], ["Standard", COL.ok], ["High", COL.high], ["Very high", COL.vhigh]].map(([t, c]) => `<span><i style="background:rgb(${c.map(v => v * 255 | 0)})"></i>${t}</span>`).join("") : "";
@@ -501,6 +539,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
       const b = e.target.closest("button"); if (!b || !el.contains(b)) return;
       if (b.dataset.sex) { o.sex = b.dataset.sex; rebuild(); o.onSex && o.onSex(o.sex); }
       else if (b.dataset.mode) { o.mode = b.dataset.mode; paint(); ui(); }
+      else if (b.dataset.skin) { o.skin = b.dataset.skin; try { localStorage.setItem("pta-skin", o.skin); } catch (e) {} paint(); ui(); }
       else if (b.dataset.view != null) { auto = false; const t = Number(b.dataset.view) * Math.PI / 180, base = Math.round(rotTarget / (2 * Math.PI)) * 2 * Math.PI; rotTarget = base - t; }
     });
     const ro = new ResizeObserver(() => frame()); ro.observe(el);
