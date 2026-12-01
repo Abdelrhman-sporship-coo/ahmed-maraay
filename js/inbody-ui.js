@@ -157,6 +157,8 @@
     readFile(box.dataset.draft, f);
   }, true);
   document.addEventListener("click", e => {
+    const ps = e.target.closest && e.target.closest('[data-act="pside"]');
+    if (ps) { const box = ps.closest("[data-draft]"); if (box) setTimeout(() => refresh(box.dataset.draft), 0); return; }
     const b = e.target.closest && e.target.closest("[data-ibact]"); if (!b) return;
     const key = b.closest(".ib-tools")?.dataset.key; if (!key) return;
     const a = b.dataset.ibact;
