@@ -35,7 +35,7 @@ function modal({ title, body, submit, onSubmit }) {
 }
 
 function render() {
-  $("#nav").innerHTML = A.user ? `<a href="/" target="_blank" rel="noopener">PT+ home ↗</a><button class="btn small" data-act="out">Sign out</button>` : "";
+  $("#nav").innerHTML = A.user ? `<a href="/" target="_blank" rel="noopener">PT+ home ↗</a><a href="/demo" target="_blank" rel="noopener">Demo ↗</a><button class="btn small" data-act="out">Sign out</button>` : "";
   const app = $("#app");
   if (!A.ready) { app.innerHTML = `<section class="block"><div class="wrap"><p class="meta">Loading…</p></div></section>`; return; }
   if (!A.user) {
@@ -54,7 +54,8 @@ function render() {
     ${A.legacy ? `<div class="note" style="margin-bottom:18px"><b>Old data found.</b> The first website's data (${A.legacy} clients) isn't in a trainer's space yet. <button class="btn small primary" data-act="migrate">Move it to a trainer</button></div>` : ""}
     ${ts.length ? `<div class="tscroll"><table class="atable"><thead><tr><th>Trainer</th><th>Login email</th><th>Clients</th><th>Packages</th><th>Status</th><th></th></tr></thead><tbody>
     ${ts.map(t => { const c = A.counts[t.id] || {}; return `<tr>
-      <td><b>${esc(t.name || t.id)}</b><div class="meta"><a href="/${esc(t.id)}" target="_blank" rel="noopener">ptplus.web.app/${esc(t.id)}</a></div></td>
+      <td><b>${esc(t.name || t.id)}</b><div class="meta"><a href="/${esc(t.id)}" target="_blank" rel="noopener">ptplus.web.app/${esc(t.id)}</a></div>
+        <div class="meta">Demo: <a href="${esc(demoPath(t.id))}" target="_blank" rel="noopener">ptplus.web.app${esc(demoPath(t.id))}</a> <button class="btn small" data-act="copy-demo" data-id="${esc(t.id)}">Copy</button></div></td>
       <td>${emailOf(t.id).map(esc).join("<br>") || `<span class="meta">none</span>`}</td>
       <td>${c.clients ?? "…"}</td><td>${c.active ?? "…"} active${c.pk != null ? ` / ${c.pk}` : ""}</td>
       <td><span class="status ${t.status === "active" ? "on" : "off"}">${t.status === "active" ? "Active" : "Paused"}</span></td>
@@ -63,6 +64,9 @@ function render() {
     </tbody></table></div>` : `<div class="empty"><b>No trainers yet</b>Add the first one to give them their own page and dashboard.</div>`}
   </div></section>`;
 }
+
+// View-only dashboard demo with sample clients (see js/demo.js); Ahmed's is the default, so his link is the short one.
+const demoPath = id => id === "ahmed" ? "/demo" : "/demo?t=" + encodeURIComponent(id);
 
 async function load() {
   A.loading = true;
@@ -188,6 +192,7 @@ document.addEventListener("click", e => {
   else if (a === "edit") editTrainer(b.dataset.id);
   else if (a === "toggle") toggle(b.dataset.id, b);
   else if (a === "migrate") migrate();
+  else if (a === "copy-demo") { const u = location.origin + demoPath(b.dataset.id); try { navigator.clipboard.writeText(u).then(() => toast("Demo link copied"), () => toast(u)); } catch { toast(u); } }
 });
 document.addEventListener("submit", async e => {
   if (e.target.id !== "login") return;
