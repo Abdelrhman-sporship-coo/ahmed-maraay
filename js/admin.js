@@ -3,7 +3,7 @@
 (() => {
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
-const RESERVED = ["admin", "dashboard", "index", "trainer", "js", "img", "migrate", "styles", "api", "login", "app", "www"];
+const RESERVED = ["admin", "dashboard", "demo", "index", "trainer", "js", "img", "migrate", "styles", "api", "login", "app", "www"];
 const LEGACY = ["site", "transformations", "images", "clients", "bookings", "assessments", "workouts", "templates", "portal"];
 const COLORS = [["#2F6BFF", "#E8EEF9", "Blue"], ["#D6303A", "#F3E6CF", "Red and cream"], ["#12A150", "#E3F4EA", "Green"], ["#F28C28", "#FFF1E0", "Orange"], ["#7C4DFF", "#EEE8FF", "Purple"], ["#E0B03A", "#1E1E22", "Gold"], ["#0EA5A4", "#E0F6F5", "Teal"], ["#EC4899", "#FDE8F3", "Pink"]];
 const A = { fs: null, user: null, ready: false, owner: false, trainers: [], staff: {}, counts: {}, legacy: null, loading: true };
