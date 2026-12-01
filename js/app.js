@@ -1,6 +1,11 @@
 (() => {
 const esc = v => String(v ?? "").replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c]));
 const MODE = document.body.dataset.mode === "dashboard" ? "dashboard" : "site";
+/* /demo: the dashboard with sample clients that lives only in this browser tab. It reads the trainer's public
+   page (name, colors, photos) but never writes anything: every save, upload or delete is refused. */
+const DEMO = MODE === "dashboard" && document.body.dataset.demo === "1";
+const DEMO_MSG = "This is a view-only demo. Nothing can be saved or changed.";
+const demoBlock = () => { toast(DEMO_MSG); return Promise.reject(new Error(DEMO_MSG)); };
 /* PT+: every trainer lives under trainers/{slug}. The public page is /<slug> (or ?t=<slug>);
    the dashboard finds the trainer from staff/{email}, and the platform owner can open any trainer with ?t=<slug>. */
 const SLUG_RE = /^[a-z0-9][a-z0-9-]{1,30}$/;
@@ -213,7 +218,7 @@ function navHtml(view) {
   if (MODE === "site") return S.noTrainer ? "" : [["home", "Home"], ["me", S.portal ? "My program" : "Client login"]].map(link).join("") + lookBtn;
   if (!S.admin) return "";
   return [["home", "Home"], ["clients", "Clients"], ["bookings", "Packages"], ["templates", "Templates"]].map(link).join("")
-    + `<a href="${esc(siteUrl())}" target="_blank" rel="noopener">My website ↗</a>${lookBtn}<button class="btn small" data-act="sign-out">Sign out</button>`;
+    + `<a href="${esc(siteUrl())}" target="_blank" rel="noopener">${DEMO ? "Website" : "My website"} ↗</a>${lookBtn}${DEMO ? "" : `<button class="btn small" data-act="sign-out">Sign out</button>`}`;
 }
 
 const DEFAULT_PHOTOS = [];
@@ -909,6 +914,7 @@ function clientView(id) {
 }
 
 function statusNote() {
+  if (DEMO) return !S.admin ? "" : `<div class="demobar" role="note"><b>Demo</b><span>A look around ${esc(coach())}'s dashboard with sample clients. You can open everything, but nothing can be saved or changed.</span></div>`;
   if (MODE === "dashboard" && !S.admin) return "";
   if (S.noConfig) return MODE === "dashboard" ? `<div class="wrap"><p class="note">This site isn't connected to its database yet. Add the Firebase settings in js/config.js.</p></div>` : "";
   if (S.slow && !S.loaded) return `<div class="wrap"><p class="note">Still loading. Check your internet connection.</p></div>`;
@@ -991,7 +997,7 @@ function portalPayload(c) {
   };
 }
 let syncT, syncing = false;
-function schedulePortalSync() { if (MODE !== "dashboard" || !S.admin) return; clearTimeout(syncT); syncT = setTimeout(portalSync, 1500); }
+function schedulePortalSync() { if (MODE !== "dashboard" || !S.admin || DEMO) return; clearTimeout(syncT); syncT = setTimeout(portalSync, 1500); }
 async function portalSync() {
   if (!S.loaded || syncing) { schedulePortalSync(); return; }
   syncing = true;
@@ -1124,7 +1130,7 @@ function render() {
   applyTheme();
   let view = (location.hash || "#home").slice(1) || "home";
   if (MODE === "site") { if (S.noTrainer) view = "missing"; else if (!S.siteReady) view = "wait"; else if (view !== "me") view = "home"; }
-  else if (!S.admin) view = "login";
+  else if (!S.admin) view = DEMO ? "wait" : "login";
   const app = document.getElementById("app");
   const keep = {}; app.querySelectorAll("form[id] input[id]").forEach(i => { keep[i.id] = i.type === "checkbox" ? i.checked : i.value; });
   const keepFocus = document.activeElement?.closest?.("#app form[id]") ? document.activeElement.id : null;
@@ -1546,6 +1552,41 @@ document.addEventListener("click", e => { const r = reelOf(e); if (r && r._eatCl
 document.addEventListener("keydown", e => { const r = reelOf(e); if (r && (e.key === "ArrowRight" || e.key === "ArrowLeft")) { r._pos = r.scrollLeft + (e.key === "ArrowRight" ? 300 : -300); r._wait = Date.now() + 3000; } });
 window.addEventListener("hashchange", () => { render(); window.scrollTo(0, 0); });
 
+/* ---------- demo (/demo) ---------- */
+// The trainer whose public page dresses the demo: ?t=<slug>, else Ahmed.
+const demoSlug = () => { const q = String(new URLSearchParams(location.search).get("t") || "").toLowerCase(); return SLUG_RE.test(q) ? q : "ahmed"; };
+async function startDemo() {
+  const slug = demoSlug(), root = "trainers/" + slug + "/";
+  const none = { exists: false, data: () => ({}), docs: [] };
+  // Reads: only the trainer's public page and photos come from the database. Writes: always refused.
+  const ref = p => ({
+    get: () => S.fs && /^(site|images)\//.test(p) ? S.fs.doc(root + p).get() : Promise.resolve(none),
+    set: demoBlock, update: demoBlock, delete: demoBlock, onSnapshot: () => () => {}
+  });
+  S.slug = slug;
+  S.db = { doc: ref, collection: () => ({ get: () => Promise.resolve(none), onSnapshot: () => () => {}, doc: ref }) };
+  S.assets = { upload: demoBlock };
+  // Sample clients show right away; the trainer's name, colors and photos follow when the database answers.
+  const data = window.PT_DEMO_DATA ? window.PT_DEMO_DATA() : {};
+  for (const k of ["clients", "bookings", "assessments", "workouts", "templates"]) S[k] = data[k] || {};
+  S.trainer = { name: "Ahmed Maraay" };
+  S.site = { name: "Ahmed Maraay", accent: "#D6303A", second: "#F3E6CF", look: "dark", style: "bold" };
+  S.siteReady = true; S.authReady = true; S.loaded = true; S.admin = true;
+  if (S.fs) (async () => {
+    const t = await S.fs.doc("trainers/" + slug).get().catch(() => null);
+    if (t && t.exists) S.trainer = t.data();
+    const home = await S.fs.doc(root + "site/home").get().catch(() => null);
+    if (home && home.exists) S.site = home.data();
+    const tr = await S.fs.collection(root + "transformations").get().catch(() => null);
+    if (tr) S.transformations = Object.fromEntries(tr.docs.map(d => [d.id, { id: d.id, ...d.data() }]));
+    render();
+  })();
+  if (!location.hash) location.replace("#clients");
+  render();
+}
+// Links that would message a (sample) client on WhatsApp do nothing in the demo.
+if (DEMO) document.addEventListener("click", e => { const a = e.target.closest?.(".loginbox a.wa"); if (a) { e.preventDefault(); e.stopPropagation(); toast(DEMO_MSG); } }, true);
+
 /* ---------- data ---------- */
 // All reads and writes go through S.db, which points inside trainers/{slug}/ so trainers never see each other's data.
 function useTrainer(slug, data) {
@@ -1618,6 +1659,11 @@ document.getElementById("exlist").innerHTML = EXERCISES.map(n => `<option value=
 render();
 (async () => {
   const cfg = window.FIREBASE_CONFIG;
+  if (DEMO) {
+    // The demo works even if the database can't be reached; it then just uses the default look.
+    try { if (window.firebase && cfg && cfg.apiKey) { firebase.initializeApp(cfg); S.fs = firebase.firestore(); } } catch {}
+    startDemo(); return;
+  }
   if (!window.firebase || !cfg || !cfg.apiKey || /PASTE/i.test(cfg.apiKey)) { S.noConfig = true; S.authReady = true; S.siteReady = true; render(); return; }
   firebase.initializeApp(cfg);
   S.fs = firebase.firestore();
