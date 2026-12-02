@@ -264,7 +264,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
 
     /* standing rest pose: arms by the sides, legs under the hips (the source mesh is in an A-pose) */
     const SIDE = { L: 1, R: -1 };
-    function restDirs(arms, legs = 0.045) {
+    function restDirs(arms, legs = root.PT_LEGS ?? 0.075) {
       const d = {};
       for (const s of "LR") {
         const sd = SIDE[s], a = (9 + arms) * DEG;
@@ -407,6 +407,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
         if (man && M.gm_xa != null) I[M.gm_xa] -= 0.55;
         // how much definition shows: more muscle and less fat
         this.def = clamp((mu - 0.35) * 1.6, 0, 1) * clamp(1 - (we - 0.3) * 3.5, 0, 1) * (man ? 1 : 0.6);
+        if (M.defLegs != null) I[M.defLegs] = this.def * (man ? 1.1 : 1.3) * (root.PT_LD ?? 1);
         I[M.belly] = clamp((fat - (man ? 0.9 : 1.1)) * 0.8, 0, 0.8);
         const cal = X.cal || {};
         for (const k of ["shoulders", "bust", "arms", "waist", "hips", "thighs", "calves"]) {
@@ -468,7 +469,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
   function lookOf(k, tone) {
     const base = { skin: tone, shoe: "#F4F4F6", hair: "#3A241B", lip: "#B5655F", brow: "#3A241B", iris: "#4A3324", sclera: "#F2EEEA" };
     if (k === "mannequin") return { ...base, skin: "#AEB0B8", suit: "#AEB0B8", panel: "#AEB0B8", top: "#AEB0B8", shoe: "#AEB0B8", face: false, noHair: true, skinRough: 0.42, clothRough: 0.42 };
-    if (k === "shorts") return { ...base, suit: "#23262F", panel: "#23262F", top: "#23262F", shorts: true, cut: 70, rise: 93 };
+    if (k === "shorts") return { ...base, suit: "#23262F", panel: "#23262F", top: "#23262F", shorts: true, cut: 77, rise: 93, brief: 0.3 };
     if (k === "white") return { ...base, suit: "#EEEEF2", panel: "#EEEEF2", top: "#F6F6F8", top2: true, midriff: true, hair: "#1E1412", brow: "#1E1412" };
     return { ...base, suit: "#BABCC3", panel: "#8C8E98", top: "#BABCC3" };
   }
