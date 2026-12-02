@@ -89,7 +89,7 @@
     const d = draftOf(key); if (!d) return null;
     const ib = d.data.ib || {}, n = x => num(x);
     const seg = {}; for (const [k] of SEGS) { const s = ib.seg?.[k] || {}; seg[k] = { lean: n(s.lean), leanPct: n(s.leanPct), fat: n(s.fat), fatPct: n(s.fatPct) }; }
-    return { sex: sexOf(d, clientOf(key)), height: n(d.data.height), weight: n(d.data.weight), pbf: n(ib.pbf), seg, marks: marksOf(d) };
+    return { sex: sexOf(d, clientOf(key)), height: n(d.data.height), weight: n(d.data.weight), pbf: n(ib.pbf), seg, posture: postureOf(d), shape: d.data.shape || {} };
   }
 
   function paintMsg(key) { document.querySelectorAll(`.ib-tools[data-key="${CSS.escape(key)}"] .ibr-msg`).forEach(e => e.textContent = st[key]?.msg || ""); }
@@ -107,7 +107,7 @@
     document.querySelectorAll(".aform[data-draft]").forEach(f => {
       const key = f.dataset.draft, map = f.querySelector("#bodymap");
       if (!map || !draftOf(key) || map.previousElementSibling?.classList.contains("ib3d-post")) return;
-      map.insertAdjacentHTML("beforebegin", `<div class="ib3d-post" data-key="${esc(key)}"><div class="ib3d-slot"></div><p class="meta">Drag to turn · scroll or pinch to zoom. Dots show posture issues. Upload an InBody sheet below to shape the body from the client's numbers.</p></div>`);
+      map.insertAdjacentHTML("beforebegin", `<div class="ib3d-post" data-key="${esc(key)}"><div class="ib3d-slot"></div><p class="meta">Drag to turn · scroll or pinch to zoom. Move the posture bars and the body moves with them. Tap Shape to make the body thinner or heavier, overall or in one area.</p></div>`);
     });
     mountAvatars();
   }
@@ -115,6 +115,8 @@
   // shoulders, pelvis, knees, feet; L/R = client's side, both sides when none is given)
   const SIDED = { shoulders: 1, pelvis: 1, knees: 1, feet: 1 }, MIDS = { head: 1, upper: 1, lower: 1 };
   const SEVC = ["", "#E0A82E", "#E07B2E", "#E0443A"];
+  // posture bars as pose amounts for the 3D body: { key: { v 0-100, side } }
+  function postureOf(d) { const p = d.data.posture || {}, o = {}; for (const it of POSTURE || []) { const x = p[it.k]; const v = x ? (num(x.v) ?? [0, 33, 67, 100][Number(x.sev) || 0]) : 0; if (v) o[it.k] = { v, side: x.side || "" }; } return o; }
   function marksOf(d) {
     const p = d.data.posture || {}, out = {};
     for (const it of POSTURE || []) {
@@ -134,6 +136,8 @@
         a = avatars[key] = { host, sig: JSON.stringify(o), view: null };
         a.ready = PTAvatar.mount(host, { ...o, mode: "clay", onSex: sex => {
           const d = draftOf(key); if (!d) return; ibOf(d).sex = sex; d.dirty = true; document.querySelectorAll(`[data-draft="${CSS.escape(key)}"] .unsaved`).forEach(u => u.hidden = false);
+        }, onShape: shape => {
+          const d = draftOf(key); if (!d) return; d.data.shape = shape; a.sig = JSON.stringify(avatarOpts(key)); d.dirty = true; document.querySelectorAll(`[data-draft="${CSS.escape(key)}"] .unsaved`).forEach(u => u.hidden = false);
         } }).then(v => a.view = v).catch(e => { a.failed = true; host.innerHTML = `<p class="meta">3D body couldn't load (${esc(e?.message || "error")}).</p>`; });
       }
       if (a.host.parentNode !== slot) slot.appendChild(a.host);   // re-attach the same canvas after a re-render (keeps WebGL alive)

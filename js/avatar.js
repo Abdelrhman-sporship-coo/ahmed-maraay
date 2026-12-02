@@ -50,7 +50,7 @@
     }
     // overall softness: body fat % against the standard for the sex (0 = standard, 1 = obese, -1 = very lean)
     let fat;
-    if (pbf != null) fat = (pbf - R.pbf) / (sex === "m" ? 12 : 13);
+    if (pbf != null) { fat = (pbf - R.pbf) / (sex === "m" ? 12 : 13); if (w) fat = fat * 0.6 + (w / ideal - 1) * 2.2 * 0.4; }
     else if (w) fat = (w / ideal - 1) * 2.2;
     else fat = 0;
     return { sex, h, f: out, fat: clamp(fat, -1, 1.8), lean: clamp(gLean, 0.6, 1.6) };
@@ -237,6 +237,40 @@ vec4 diffuseColor = vec4( base, opacity );`)
       return d;
     }
 
+    function postureTurns(q) {
+      const Rt = {}, add = (b, x, y, z) => { const r = Rt[b] || (Rt[b] = [0, 0, 0]); r[0] += x; r[1] += y; r[2] += z; };
+      const g = k => q[k] || 0;
+      // pelvis tilt (forward with anterior tilt and lordosis), the trunk and legs stay upright so only the pelvis turns
+      const pt = 14 * g("apt") - 12 * g("ppt") + 8 * g("lord") - 8 * g("fb") - 5 * g("sb");
+      add("root", pt, 0, 0); add("spine05", -pt * 1.25, 0, 0); add("spine04", -pt * 0.15, 0, 0);
+      for (const s of "LR") add("pelvis." + s, -pt, 0, 0);
+      add("spine04", -6 * g("lord"), 0, 0); add("spine03", -3 * g("lord"), 0, 0);
+      // sway back: hips forward, upper trunk leans back; flat back; kyphosis
+      add("spine03", -9 * g("sb"), 0, 0); add("spine02", -3 * g("sb"), 0, 0);
+      add("spine02", 12 * g("ky") - 3 * g("fb"), 0, 0); add("spine01", 12 * g("ky") - 2 * g("fb"), 0, 0); add("spine03", 4 * g("ky"), 0, 0); add("spine04", -9 * g("ky"), 0, 0);   // the lower back leans back so he stays upright
+      // forward head: neck leans forward, head tips back to keep the eyes level; head tilt to one side
+      const kyHead = 19 * g("ky") + 4 * g("sb");
+      add("neck01", 20 * g("fh") + kyHead * 0.4, 0, 0); add("neck02", 8 * g("fh"), 0, 0); add("head", -30 * g("fh") - kyHead * 1.3, 0, 0);
+      add("neck02", 0, 0, -6 * g("ht")); add("head", 0, 0, -12 * g("ht"));
+      // scoliosis: S curve, + bends the upper trunk to the client's left
+      add("spine05", 0, 0, 6 * g("sc")); add("spine03", 0, 0, -11 * g("sc")); add("spine01", 0, 0, 6 * g("sc")); add("neck01", 0, 0, -1 * g("sc"));
+      // hip hike (+ = left side higher): pelvis tilts, lumbar spine corrects, legs stay vertical; pelvic rotation
+      const hipA = 9 * g("hip"), rot = 12 * g("rot");
+      add("root", 0, rot, hipA); add("spine05", 0, -rot, 0); add("spine04", 0, 0, -hipA); for (const s of "LR") add("pelvis." + s, 0, -rot, -hipA);
+      for (const s of "LR") {
+        const sd = SIDE[s], a = (q.side && q.side[s]) || {}, v = k => a[k] || 0;
+        // shoulders: rounded (forward), raised, winged blades
+        add("clavicle." + s, 0, -sd * (16 * v("rs") + 4 * g("ky") + 7 * v("ws")), sd * 14 * v("el"));
+        add("upperarm01." + s, 0, -sd * 22 * v("rs"), 0);
+        // knees: knock knees / bow legs, hyperextension
+        const kv = 7 * v("kv") - 7 * v("bl");
+        add("upperleg01." + s, 3 * v("kh"), 0, -sd * kv); add("lowerleg01." + s, -8 * v("kh"), 0, sd * kv * 1.6);
+        // feet: turned out, rolled in (pronation) or out (supination)
+        add("foot." + s, 4 * v("kh"), sd * (22 * v("fo") + 3 * v("ff")), -sd * (8 * v("ff") - 8 * v("sup")));
+      }
+      return Rt;
+    }
+
     class Body {
       constructor(sex, mat) {
         this.sex = sex === "f" ? "f" : "m";
@@ -298,7 +332,8 @@ vec4 diffuseColor = vec4( base, opacity );`)
         }
       }
       // fat: overall softness (-1..1.8); Pt: part sizes (1 = average)
-      update(fat, Pt) {
+      // fat: overall softness; Pt: part sizes (1 = average); Q: posture (see poseOf)
+      update(fat, Pt, Q) {
         const I = this.mesh.morphTargetInfluences, M = MORPH, man = this.sex === "m";
         I.fill(0); if (man && M.male != null) I[M.male] = 1;
         I[M.fatUp] = clamp(fat, 0, 1.7); I[M.fatDown] = clamp(-fat / (man ? 0.6 : 0.35), 0, 1); I[M.belly] = clamp((fat - (man ? 0.15 : 0.35)) * (man ? 1 : 0.8), 0, man ? 1.1 : 0.8);
@@ -318,8 +353,9 @@ vec4 diffuseColor = vec4( base, opacity );`)
         // more lean mass than standard adds muscle, a lean body shows more definition (his base mesh is already athletic)
         if (man && M.mMuscle != null) { const mu = clamp(Pt.muscle ?? 0.85, 0, 1.15), cut = clamp(Pt.cut ?? 0.45, 0, 1); I[M.mMuscle] = Math.max(0, mu - 0.85) * 1.2; I[M.mLean] = Math.max(0, cut - 0.45) * 0.6; }
         const armOut = clamp(fat, 0, 1.3) * 5 + Math.max(0, (Pt.hips ?? 1) - 1) * 18 + Math.max(0, (Pt.arms ?? 1) - 1) * 12 + Math.max(0, (Pt.waist ?? 1) - 1) * 10 + 0;
-        this.pose({}, restDirs(armOut));
-        this.bones[0].position.copy(this.HEAD[0]);
+        const Rt = postureTurns(Q || {});
+        this.pose(Rt, restDirs(armOut));
+        this.bones[0].position.copy(this.HEAD[0]).add(new THREE.Vector3(0, 0, 3.2 * ((Q && Q.sb) || 0) - 0.8 * ((Q && Q.fb) || 0)));
                 this.mesh.updateMatrixWorld(true);
         const v = new THREE.Vector3(); let low = Infinity;
         for (const i of (X.sole || [])) { this.mesh.getVertexPosition(i, v); low = Math.min(low, v.y); }
@@ -369,6 +405,23 @@ vec4 diffuseColor = vec4( base, opacity );`)
   /* ---------- viewer ---------- */
   const fmt = (v, d = 1) => v == null ? "—" : (Math.round(v * 10 ** d) / 10 ** d).toString();
   const STAGE = "#FAFAFE";
+  // posture bars (0-100) -> pose amounts; 1 = signed by the side (client's left +), 2 = per side (R, L or both)
+  const POSE = { fhp: ["fh"], kypho: ["ky"], lordo: ["lord"], flat: ["fb"], sway: ["sb"], apt: ["apt"], ppt: ["ppt"],
+    headTilt: ["ht", 1], scol: ["sc", 1], latPel: ["hip", 1], pelRot: ["rot", 1],
+    roundSh: ["rs", 2], elevSh: ["el", 2], winged: ["ws", 2], valgus: ["kv", 2], varus: ["bl", 2], hyper: ["kh", 2], pron: ["ff", 2], supin: ["sup", 2], turnOut: ["fo", 2] };
+  function poseOf(P) {
+    const q = { side: { L: {}, R: {} } };
+    for (const k in (P || {})) {
+      const m = POSE[k], x = P[k] || {}; if (!m) continue;
+      const v = clamp((n(x.v) ?? 0) / 100, 0, 1) * 1.25, sd = x.side;
+      if (!m[1]) q[m[0]] = v;
+      else if (m[1] === 1) q[m[0]] = sd === "L" ? v : -v;
+      else for (const s of sd === "L" || sd === "R" ? [sd] : ["L", "R"]) q.side[s][m[0]] = v;
+    }
+    return q;
+  }
+  // shape bars: -50 (thinner) .. +50 (thicker), overall and per region
+  const SHAPE = [["overall", "Overall weight"], ["shoulders", "Shoulders"], ["bust", "Chest", "f"], ["arms", "Arms"], ["waist", "Waist & belly"], ["hips", "Hips"], ["thighs", "Thighs"], ["calves", "Calves"]];
 
   const CSS = `
   .pta{--st:${STAGE};--st-ink:#16162A;--st-muted:#62628A;--st-surf:#fff;--st-surf2:#ECECF7;--st-line:#DCDCEC;--st-grid:#E4E4F2;--st-grid2:#C6C6E2;--st-mark:#5454EA;--st-coral:#EB5454;--st-warn:#D63E3E;
@@ -391,6 +444,12 @@ vec4 diffuseColor = vec4( base, opacity );`)
   .pta .legend2 i{display:inline-block;width:9px;height:9px;border-radius:50%;margin-right:6px;vertical-align:-1px}
   .pta .pta-stat{position:absolute;right:12px;top:8px;pointer-events:none;text-align:right;font:600 11px/1.5 Montserrat,system-ui,sans-serif;color:var(--st-muted)}
   .pta .pta-stat b{display:inline;color:var(--st-ink);font-size:15px}.pta .pta-stat div{white-space:nowrap}
+  .pta .pta-shape{padding:10px 14px 4px;display:grid;grid-template-columns:repeat(auto-fill,minmax(200px,1fr));gap:4px 16px}
+  .pta .pta-shape[hidden],.pta .pta-shape label[hidden]{display:none}
+  .pta .pta-shape-h{grid-column:1/-1;display:flex;justify-content:space-between;align-items:center;font-size:13px}
+  .pta .pta-shape-h button{all:unset;cursor:pointer;font:600 12px Montserrat,system-ui,sans-serif;color:var(--st-mark)}
+  .pta .pta-shape label{display:grid;grid-template-columns:110px 1fr 30px;gap:8px;align-items:center;font:600 12px Montserrat,system-ui,sans-serif;color:var(--st-ink)}
+  .pta .pta-shape input{width:100%;accent-color:var(--st-mark)}.pta .pta-shape output{text-align:right;color:var(--st-muted);font-variant-numeric:tabular-nums}
   .pta .load{position:absolute;inset:0;display:grid;place-items:center;font:600 13px system-ui,sans-serif;color:var(--st-muted)}
   @media (max-width:520px){.pta .pta-lbl{font-size:10px;padding:4px 6px}.pta .grp button{padding:6px 7px;font-size:11px}}`;
   function injectCss() { if (document.getElementById("pta-css")) return; const s = document.createElement("style"); s.id = "pta-css"; s.textContent = CSS; document.head.appendChild(s); }
@@ -404,10 +463,12 @@ vec4 diffuseColor = vec4( base, opacity );`)
     let o = { mode: "clay", tone: toneOf(store.get("pta-tone", "1")), outfit: store.get("pta-outfit", "jumpsuit"), lines: store.get("pta-lines", "1") === "1", ...opts };
     if (opts && opts.skin != null && opts.tone == null) o.tone = toneOf(opts.skin);
     el.innerHTML = `<div class="pta-top"><div><div class="grp views"><button data-view="0">Front</button><button data-view="-90">Side</button><button data-view="180">Back</button></div>
-          <div class="grp lns"><button data-lines="1">Lines</button></div></div>
+          <div class="grp lns"><button data-lines="1">Lines</button><button data-shapebtn="1">Shape</button></div></div>
         <div><div class="grp sex"><button data-sex="m">Male</button><button data-sex="f">Female</button></div>
           <div class="grp mode"><button data-mode="clay">Body</button><button data-mode="muscle">Muscle</button><button data-mode="fat">Fat</button></div></div></div>
       <div class="cbox"><canvas aria-label="3D body model. Drag to turn it."></canvas><svg class="ov"></svg><svg class="lines"></svg><div class="labels"></div><div class="legend2"></div><div class="pta-stat"></div></div>
+      <div class="pta-shape" hidden><div class="pta-shape-h"><b>Body shape</b><button type="button" data-shapereset="1">Reset</button></div>
+        ${SHAPE.map(([k, t, only]) => `<label data-only="${only || ""}"><span>${t}</span><input type="range" min="-50" max="50" step="1" value="0" data-shape="${k}"><output>0</output></label>`).join("")}</div>
       <div class="pta-bot"><div class="grp outfit">${OUTFITS.map(([k, t]) => `<button data-outfit="${k}">${t}</button>`).join("")}</div>
         <div class="grp tone tones">${TONES.map((c, i) => `<button data-tone="${i}" aria-label="Skin tone ${i + 1}" title="Skin tone ${i + 1}"><i style="background:${c}"></i></button>`).join("")}</div></div>`;
     const box = el.querySelector(".cbox");
@@ -470,7 +531,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
         dot.position.copy(at); halo.position.copy(at); markGroup.add(halo, dot);
       }
     }
-    let az = 0, azTarget = 0, zoom = 1, panY = 0, raf = 0, dead = false;
+    let az = 0, azTarget = 0, zoom = 1, panY = 0, raf = 0, dead = false, shapeOpen = !!o.shapeOpen, shapeT = 0;
 
     function frame() {
       const w = box.clientWidth || 400, h = box.clientHeight || 500, a = w / h, sc = H / 165;
@@ -497,7 +558,9 @@ vec4 diffuseColor = vec4( base, opacity );`)
         if (figure) { scene.remove(figure.group); figure.dispose(); }
         figure = new LIB.Body(sex, mat); scene.add(figure.group);
       }
-      figure.update(F.fat, { ...parts(F), ...(o.parts || {}) });
+      const sh = o.shape || {}, Pt = { ...parts(F), ...(o.parts || {}) };
+      for (const [k] of SHAPE) if (k !== "overall" && n(sh[k])) Pt[k] = clamp(Pt[k] * (1 + n(sh[k]) * 0.006), 0.7, 1.6);
+      figure.update(clamp(F.fat + (n(sh.overall) || 0) / 45, -1, 1.8), Pt, poseOf(o.posture));
       H = F.h * 100;
       figure.group.scale.setScalar(H / figure.height); figure.group.updateMatrixWorld(true);
       LMK = figure.landmarks();
@@ -518,6 +581,9 @@ vec4 diffuseColor = vec4( base, opacity );`)
       el.querySelectorAll("[data-outfit]").forEach(b => b.setAttribute("aria-pressed", String(b.dataset.outfit === o.outfit)));
       el.querySelector(".tones").style.display = o.outfit === "mannequin" ? "none" : "";
       el.querySelector("[data-lines]").setAttribute("aria-pressed", String(!!o.lines));
+      el.querySelector("[data-shapebtn]").setAttribute("aria-pressed", String(!!shapeOpen)); el.querySelector(".pta-shape").hidden = !shapeOpen;
+      el.querySelectorAll(".pta-shape label").forEach(l => l.hidden = !!l.dataset.only && l.dataset.only !== sexOf());
+      el.querySelectorAll("[data-shape]").forEach(i => { const v = Math.round(n((o.shape || {})[i.dataset.shape]) || 0); if (document.activeElement !== i) i.value = v; i.nextElementSibling.textContent = (v > 0 ? "+" : "") + v; });
       syncViews();
       const lg = el.querySelector(".legend2"), seg = o.seg || {};
       lg.innerHTML = o.mode === "muscle" ? [["Below standard", COL.high], ["Standard", COL.ok], ["Above standard", COL.strong]].map(([t, c]) => `<span><i style="background:rgb(${c.map(v => v * 255 | 0)})"></i>${t}</span>`).join("")
@@ -614,12 +680,19 @@ vec4 diffuseColor = vec4( base, opacity );`)
     canvas.addEventListener("pointerup", up); canvas.addEventListener("pointercancel", up);
     canvas.addEventListener("wheel", e => { e.preventDefault(); zoom = clamp(zoom * (e.deltaY < 0 ? 1.08 : 1 / 1.08), 1, 2.6); if (zoom === 1) panY = 0; }, { passive: false });
     canvas.addEventListener("dblclick", () => { zoom = 1; panY = 0; });
+    el.addEventListener("input", e => {
+      const i = e.target.closest && e.target.closest("[data-shape]"); if (!i) return;
+      o.shape = { ...(o.shape || {}), [i.dataset.shape]: Number(i.value) }; rebuild();
+      clearTimeout(shapeT); shapeT = setTimeout(() => o.onShape && o.onShape({ ...o.shape }), 250);
+    });
     el.addEventListener("click", e => {
       const b = e.target.closest("button"); if (!b || !el.contains(b)) return;
       if (b.dataset.sex) { o.sex = b.dataset.sex; rebuild(); o.onSex && o.onSex(o.sex); }
       else if (b.dataset.mode) { o.mode = b.dataset.mode; paint(); ui(); }
       else if (b.dataset.tone != null) { o.tone = Number(b.dataset.tone); store.set("pta-tone", o.tone); paint(); ui(); }
       else if (b.dataset.outfit) { o.outfit = b.dataset.outfit; store.set("pta-outfit", o.outfit); paint(); ui(); }
+      else if (b.dataset.shapebtn) { shapeOpen = !shapeOpen; ui(); }
+      else if (b.dataset.shapereset) { o.shape = {}; rebuild(); o.onShape && o.onShape({}); }
       else if (b.dataset.lines) { o.lines = !o.lines; store.set("pta-lines", o.lines ? "1" : "0"); ui(); }
       else if (b.dataset.view != null) { let d = Number(b.dataset.view) - (((az % 360) + 360) % 360); if (d > 180) d -= 360; if (d < -180) d += 360; azTarget = az + d; }
     });
@@ -627,7 +700,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
     rebuild(); loop();
     return {
       update(next) {
-        const shape = x => JSON.stringify({ ...x, marks: 0, onSex: 0 });
+        const shape = x => JSON.stringify({ ...x, marks: 0, onSex: 0, onShape: 0 });
         const before = shape(o); o = { ...o, ...next };
         if (next && next.skin != null && next.tone == null) o.tone = toneOf(next.skin);
         if (shape(o) !== before) rebuild(); else drawMarks();
