@@ -54,6 +54,24 @@
     render(); toast("Numbers filled in. Check them, then save.");
   }
 
+  // clear everything an InBody sheet put in this assessment: the sheet, its numbers, the segment table, weight and height
+  const hasIb = d => { const ib = d?.data.ib || {}; return !!(ib.file || Object.keys(ib).some(k => k !== "sex" && k !== "file" && ib[k] !== "" && ib[k] != null)); };
+  function clearIb(key) {
+    const d = draftOf(key); if (!d) return;
+    delete d.data.ib; delete d.data.weight; delete d.data.height;
+    d.dirty = true; st[key] = {};
+    render(); toast("InBody numbers cleared. Save to keep it this way.");
+  }
+
+  // reset buttons: put one section's bars back to the start
+  let dockHidden = false;
+  function resetBars(key, what) {
+    const d = draftOf(key); if (!d) return;
+    if (what === "posture") d.data.posture = {};
+    else { delete d.data.height; delete d.data.weight; const ib = d.data.ib || {}; for (const k of ["pbf", "bfm", "smm", "vfl", "bmr", "tbw", "score", "whr"]) delete ib[k]; d.data.shape = {}; }
+    d.dirty = true; render(); toast(what === "posture" ? "Posture bars reset." : "Weight bars and body shape reset.");
+  }
+
   /* ---------- UI ---------- */
   const fmt = v => v == null || v === "" ? "—" : String(v);
   function panel(key) {
@@ -76,7 +94,10 @@
         <p class="meta ibr-tip">Numbers marked <i class="ibt chk">check</i> were hard to read. You can fix any number in the form after filling it.</p>
       </div>`;
     }
-    return has ? `<button class="btn small" data-ibact="read">Read numbers from sheet</button>` : `<p class="meta ibr-tip">Upload the InBody sheet and the numbers fill in by themselves.</p>`;
+    const clr = hasIb(d) || d?.data.weight || d?.data.height ? (s.confirmClear
+      ? `<div class="ibr-clear"><span>Clear the sheet and all its numbers (weight, height, body fat, muscle, segments)?</span><div class="row"><button class="btn small danger" data-ibact="clearyes">Yes, clear</button><button class="btn small" data-ibact="clearno">Keep</button></div></div>`
+      : `<button class="btn small" data-ibact="clear">Clear InBody data</button>`) : "";
+    return `<div class="row">${has ? `<button class="btn small" data-ibact="read">Read numbers from sheet</button>` : ""}${clr}</div>${has ? "" : `<p class="meta ibr-tip">Upload the InBody sheet and the numbers fill in by themselves.</p>`}`;
   }
   function segInputs(key) {
     const d = draftOf(key), seg = d?.data.ib?.seg || {};
@@ -103,14 +124,26 @@
         wrap.insertAdjacentHTML("afterend", `<div class="ibextra" data-key="${esc(key)}">${segInputs(key)}</div>`);
       }
     });
-    // the 3D body replaces the flat figure in the Posture section (the old figure stays hidden, app.js still updates it)
+    // the 3D body sits in its own column beside the whole assessment and stays in view while scrolling
+    // (the old flat figure stays hidden, app.js still updates it); each section gets a reset button
     document.querySelectorAll(".aform[data-draft]").forEach(f => {
-      const key = f.dataset.draft, map = f.querySelector("#bodymap");
-      if (!map || !draftOf(key) || map.previousElementSibling?.classList.contains("ib3d-post")) return;
-      map.insertAdjacentHTML("beforebegin", `<div class="ib3d-post" data-key="${esc(key)}"><div class="ib3d-slot"></div><p class="meta">Drag to turn · scroll or pinch to zoom. Move the posture bars and the body moves with them. Tap Shape to make the body thinner or heavier, overall or in one area.</p></div>`);
+      const key = f.dataset.draft; if (!draftOf(key)) return;
+      if (!f.querySelector(":scope > .ib3d-dock")) {
+        f.classList.add("has3d");
+        f.insertAdjacentHTML("afterbegin", `<aside class="ib3d-dock${dockHidden ? " min" : ""}" data-key="${esc(key)}"><div class="ib3d-in">
+          <div class="ib3d-head"><b>3D body</b><button type="button" class="btn small" data-ib3d="toggle">${dockHidden ? "Show body" : "Hide body"}</button></div>
+          <div class="ib3d-slot"></div><p class="meta">Drag to turn · scroll or pinch to zoom. Move any bar and the body changes. Shape makes it thinner or heavier, overall or in one area.</p></div></aside>`);
+      }
+      const help = f.querySelector(".slhelp");
+      if (help && !help.nextElementSibling?.classList.contains("ib-reset")) help.insertAdjacentHTML("afterend", `<div class="ib-reset"><button type="button" class="btn small" data-ibreset="posture">Reset posture bars</button></div>`);
+      const ibw = f.querySelector(".ibwrap");
+      if (ibw && !ibw.previousElementSibling?.classList.contains("ib-reset")) ibw.insertAdjacentHTML("beforebegin", `<div class="ib-reset"><button type="button" class="btn small" data-ibreset="weight">Reset weight bars</button></div>`);
     });
-    mountAvatars();
+    mountAvatars(); barHeight();
   }
+  // the dock sits just under the app's sticky top bar, whatever its height
+  function barHeight() { const b = document.querySelector(".bar"); if (b) document.documentElement.style.setProperty("--ptbar", b.offsetHeight + "px"); }
+  addEventListener("resize", barHeight);
   // posture issues as coloured dots on the body: the avatar places each region on the skin (head, upper, lower,
   // shoulders, pelvis, knees, feet; L/R = client's side, both sides when none is given)
   const SIDED = { shoulders: 1, pelvis: 1, knees: 1, feet: 1 }, MIDS = { head: 1, upper: 1, lower: 1 };
@@ -128,8 +161,8 @@
     return Object.entries(out).map(([k, s]) => { const [r, side] = k.split(":"); return side ? { r, side, s, c: SEVC[s] } : { r, s, c: SEVC[s] }; });
   }
   function mountAvatars() {
-    document.querySelectorAll(".ib3d-post[data-key] .ib3d-slot").forEach(slot => {
-      const key = slot.closest(".ib3d-post").dataset.key, o = avatarOpts(key); if (!o) return;
+    document.querySelectorAll(".ib3d-dock[data-key] .ib3d-slot").forEach(slot => {
+      const key = slot.closest(".ib3d-dock").dataset.key, o = avatarOpts(key); if (!o) return;
       let a = avatars[key];
       if (!a) {
         const host = document.createElement("div"); host.className = "ib3d-host";
@@ -163,10 +196,15 @@
   document.addEventListener("click", e => {
     const ps = e.target.closest && e.target.closest('[data-act="pside"]');
     if (ps) { const box = ps.closest("[data-draft]"); if (box) setTimeout(() => refresh(box.dataset.draft), 0); return; }
+    const rs = e.target.closest && e.target.closest("[data-ibreset]");
+    if (rs) { const box = rs.closest("[data-draft]"); if (box) resetBars(box.dataset.draft, rs.dataset.ibreset); return; }
+    const tg = e.target.closest && e.target.closest('[data-ib3d="toggle"]');
+    if (tg) { dockHidden = !dockHidden; document.querySelectorAll(".ib3d-dock").forEach(dk => dk.classList.toggle("min", dockHidden)); document.querySelectorAll('[data-ib3d="toggle"]').forEach(x => x.textContent = dockHidden ? "Show body" : "Hide body"); return; }
     const b = e.target.closest && e.target.closest("[data-ibact]"); if (!b) return;
     const key = b.closest(".ib-tools")?.dataset.key; if (!key) return;
     const a = b.dataset.ibact;
     if (a === "read") readStored(key); else if (a === "apply") apply(key); else if (a === "dismiss") { st[key] = {}; paint(); }
+    else if (a === "clear") { st[key] = { confirmClear: true }; paint(); } else if (a === "clearno") { st[key] = {}; paint(); } else if (a === "clearyes") clearIb(key);
   });
   document.addEventListener("input", e => {
     const el = e.target; if (!el.dataset || !el.dataset.b) return;
@@ -175,7 +213,7 @@
   });
   // app.js re-renders by replacing HTML: put our parts back whenever an empty .ib-tools appears
   let queued = false;
-  new MutationObserver(() => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; if (document.querySelector(".ib-tools[data-key]:empty") || [...document.querySelectorAll(".aform #bodymap")].some(m => !m.previousElementSibling?.classList.contains("ib3d-post"))) paint(); }); })
+  new MutationObserver(() => { if (queued) return; queued = true; requestAnimationFrame(() => { queued = false; if (document.querySelector(".ib-tools[data-key]:empty") || [...document.querySelectorAll(".aform[data-draft]")].some(f => !f.querySelector(":scope > .ib3d-dock") || (f.querySelector(".slhelp") && !f.querySelector(".slhelp + .ib-reset")) || (f.querySelector(".ibwrap") && !f.querySelector(".ib-reset + .ibwrap")))) paint(); }); })
     .observe(document.body, { childList: true, subtree: true });
 
   const css = document.createElement("style");
@@ -193,7 +231,9 @@
   .ibt.chk,.ibseg td.chk{background:color-mix(in srgb,var(--warn) 22%,transparent);color:var(--ink)}
   .ibt.calc{background:color-mix(in srgb,var(--muted) 22%,transparent);color:var(--muted)}
   .ibr-tip{font-size:12px;margin:8px 0 0}
-  .ibr .row{display:flex;gap:8px;flex-wrap:wrap}
+  .ibr .row,.ib-tools>.row{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
+  .ibr-clear{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--surface-2);font-size:13px;display:grid;gap:8px}
+  .ibr-clear .danger{color:var(--danger);border-color:var(--danger)}
   .spin{width:16px;height:16px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:ibspin .8s linear infinite;flex:none}
   @keyframes ibspin{to{transform:rotate(360deg)}}
   .ibextra{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start;margin:8px 0 12px}
@@ -203,10 +243,24 @@
   .ibseg.edit td{padding:3px 4px 3px 0}
   .ibseg.edit input{width:100%;min-width:64px}
   .ib3d-host{width:100%}
-  .post:has(.ib3d-post){grid-template-columns:minmax(260px,360px) minmax(0,1fr)}
-  @media (max-width:760px){.post:has(.ib3d-post){grid-template-columns:1fr}}
-  .ib3d-post+#bodymap{display:none}
-  .ib3d-post .meta{font-size:12px;margin:6px 0 10px}
+  .aform.has3d{display:grid;grid-template-columns:minmax(280px,340px) minmax(0,1fr);gap:0 20px;align-items:start}
+  .aform.has3d>*{grid-column:2}
+  .aform.has3d>.ib3d-dock{grid-column:1;grid-row:1/span 50;align-self:stretch}
+  .ib3d-in{position:sticky;top:calc(var(--ptbar,60px) + 14px);max-height:calc(100vh - var(--ptbar,60px) - 28px);overflow:auto;scrollbar-width:thin}
+  .ib3d-head{display:flex;justify-content:space-between;align-items:center;gap:8px;margin:0 0 8px}
+  .ib3d-head [data-ib3d]{display:none}
+  .ib3d-dock .meta{font-size:12px;margin:6px 0 10px}
+  .aform.has3d #bodymap{display:none}
+  .ib-reset{display:flex;justify-content:flex-end;margin:-4px 0 10px}
+  @media (max-width:900px){
+    .aform.has3d{display:block}
+    .ib3d-dock{position:sticky;top:var(--ptbar,60px);z-index:4;background:var(--bg);margin:0 -4px 12px;padding:6px 4px 4px}
+    .ib3d-in{position:static;max-height:none;overflow:visible}
+    .ib3d-head [data-ib3d]{display:inline-flex}
+    .ib3d-dock .pta .cbox{aspect-ratio:auto;height:30vh;min-height:200px}
+    .ib3d-dock .pta .pta-bot,.ib3d-dock .meta{display:none}
+    .ib3d-dock.min .ib3d-slot{display:none}
+  }
   .ib3d .meta{font-size:12px;margin-top:6px}`;
   document.head.appendChild(css);
 })();
