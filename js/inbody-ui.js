@@ -54,6 +54,15 @@
     render(); toast("Numbers filled in. Check them, then save.");
   }
 
+  // clear everything an InBody sheet put in this assessment: the sheet, its numbers, the segment table, weight and height
+  const hasIb = d => { const ib = d?.data.ib || {}; return !!(ib.file || Object.keys(ib).some(k => k !== "sex" && k !== "file" && ib[k] !== "" && ib[k] != null)); };
+  function clearIb(key) {
+    const d = draftOf(key); if (!d) return;
+    delete d.data.ib; delete d.data.weight; delete d.data.height;
+    d.dirty = true; st[key] = {};
+    render(); toast("InBody numbers cleared. Save to keep it this way.");
+  }
+
   /* ---------- UI ---------- */
   const fmt = v => v == null || v === "" ? "—" : String(v);
   function panel(key) {
@@ -76,7 +85,10 @@
         <p class="meta ibr-tip">Numbers marked <i class="ibt chk">check</i> were hard to read. You can fix any number in the form after filling it.</p>
       </div>`;
     }
-    return has ? `<button class="btn small" data-ibact="read">Read numbers from sheet</button>` : `<p class="meta ibr-tip">Upload the InBody sheet and the numbers fill in by themselves.</p>`;
+    const clr = hasIb(d) || d?.data.weight || d?.data.height ? (s.confirmClear
+      ? `<div class="ibr-clear"><span>Clear the sheet and all its numbers (weight, height, body fat, muscle, segments)?</span><div class="row"><button class="btn small danger" data-ibact="clearyes">Yes, clear</button><button class="btn small" data-ibact="clearno">Keep</button></div></div>`
+      : `<button class="btn small" data-ibact="clear">Clear InBody data</button>`) : "";
+    return `<div class="row">${has ? `<button class="btn small" data-ibact="read">Read numbers from sheet</button>` : ""}${clr}</div>${has ? "" : `<p class="meta ibr-tip">Upload the InBody sheet and the numbers fill in by themselves.</p>`}`;
   }
   function segInputs(key) {
     const d = draftOf(key), seg = d?.data.ib?.seg || {};
@@ -167,6 +179,7 @@
     const key = b.closest(".ib-tools")?.dataset.key; if (!key) return;
     const a = b.dataset.ibact;
     if (a === "read") readStored(key); else if (a === "apply") apply(key); else if (a === "dismiss") { st[key] = {}; paint(); }
+    else if (a === "clear") { st[key] = { confirmClear: true }; paint(); } else if (a === "clearno") { st[key] = {}; paint(); } else if (a === "clearyes") clearIb(key);
   });
   document.addEventListener("input", e => {
     const el = e.target; if (!el.dataset || !el.dataset.b) return;
@@ -193,7 +206,9 @@
   .ibt.chk,.ibseg td.chk{background:color-mix(in srgb,var(--warn) 22%,transparent);color:var(--ink)}
   .ibt.calc{background:color-mix(in srgb,var(--muted) 22%,transparent);color:var(--muted)}
   .ibr-tip{font-size:12px;margin:8px 0 0}
-  .ibr .row{display:flex;gap:8px;flex-wrap:wrap}
+  .ibr .row,.ib-tools>.row{display:flex;gap:8px;flex-wrap:wrap;align-items:flex-start}
+  .ibr-clear{border:1px solid var(--line);border-radius:12px;padding:10px 12px;background:var(--surface-2);font-size:13px;display:grid;gap:8px}
+  .ibr-clear .danger{color:var(--danger);border-color:var(--danger)}
   .spin{width:16px;height:16px;border-radius:50%;border:2px solid var(--line);border-top-color:var(--accent);animation:ibspin .8s linear infinite;flex:none}
   @keyframes ibspin{to{transform:rotate(360deg)}}
   .ibextra{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1fr);gap:20px;align-items:start;margin:8px 0 12px}
