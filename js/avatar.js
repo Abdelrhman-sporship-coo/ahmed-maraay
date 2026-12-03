@@ -70,11 +70,10 @@
       waist: (m ? 0.96 : 1) + rel(A.tr.f) * 0.14,
       hips: (m ? 0.92 : 1) + rel(legF) * (m ? 0.05 : 0.09),
       bust: m ? 1 : 1 + clamp(F.fat * 0.08, -0.08, 0.12),
-      // muscle build: an athletic base, more with more lean mass; leanness shows the definition
-      muscle: clamp(0.85 + (avg(armM, legM) * 0.5 + A.tr.m * 0.5 - 1) * 1.2 - Math.max(0, F.fat) * 0.6, 0, 1.15),
-      cut: clamp(0.45 - F.fat * 0.7, 0, 1),
+      // lean mass against the standard for the height (1 = standard): drives MakeHuman's muscle shapes
+      lean: clamp(avg(armM, legM) * 0.5 + A.tr.m * 0.5, 0.6, 1.6),
     };
-    for (const k in P) if (k !== "muscle" && k !== "cut") P[k] = clamp(P[k], 0.82, 1.4);
+    for (const k in P) if (k !== "lean") P[k] = clamp(P[k], 0.82, 1.4);
     return P;
   }
 
@@ -133,6 +132,12 @@
     tmp.dispose();
     g.computeBoundingSphere(); g.boundingSphere.radius *= 1.6;
     const MORPH = Object.fromEntries(names.map((nm, i) => [nm, i]));
+    // vertex neighbours (CSR), for the muscle-definition shading
+    const NBR = (() => { const sets = Array.from({ length: N }, () => new Set()), I = g.index.array;
+      for (let t = 0; t < I.length; t += 3) { const a = I[t], b = I[t + 1], c = I[t + 2]; sets[a].add(b).add(c); sets[b].add(a).add(c); sets[c].add(a).add(b); }
+      const start = new Uint32Array(N + 1); sets.forEach((st, i) => start[i + 1] = start[i] + st.size);
+      const list = new Uint32Array(start[N]); sets.forEach((st, i) => { let k = start[i]; for (const j of st) list[k++] = j; });
+      return { start, list }; })();
 
     // surface points for posture marks: the most forward vertex near a rest-pose point (female rest pose, cm)
     const front = (x, y, r = 1.6) => { let best = -1, bz = -1e9; for (let i = 0; i < N; i++) { const px = P[i * 3], py = P[i * 3 + 1], pz = P[i * 3 + 2]; if (Math.abs(px - x) < r && Math.abs(py - y) < r && pz > bz) { bz = pz; best = i; } } return best; };
@@ -153,7 +158,7 @@
         cSkin: { value: col("skin") }, cSuit: { value: col("suit") }, cPanel: { value: col("panel") }, cTop: { value: col("top") },
         cShoe: { value: col("shoe") }, cHair: { value: col("hair") }, cLip: { value: col("lip") }, cBrow: { value: col("brow") },
         cIris: { value: col("iris") }, cSclera: { value: col("sclera") },
-        uMid: { value: c.midriff ? 1 : 0 }, uTwo: { value: c.top2 ? 1 : 0 }, uShorts: { value: c.shorts ? 1 : 0 }, uHair: { value: c.noHair ? 0 : 1 }, uFace: { value: c.face === false ? 0 : 1 }, uShoe: { value: c.barefoot ? 0 : 1 }, uDef: { value: 0 }, uBrief: { value: c.brief || 0 },
+        uMid: { value: c.midriff ? 1 : 0 }, uTwo: { value: c.top2 ? 1 : 0 }, uShorts: { value: c.shorts ? 1 : 0 }, uHair: { value: c.noHair ? 0 : 1 }, uFace: { value: c.face === false ? 0 : 1 }, uShoe: { value: c.barefoot ? 0 : 1 }, uDef: { value: 0 }, uCav: { value: 1 }, uBrief: { value: c.brief || 0 },
         uCut: { value: new THREE.Vector2(c.cut || 57, c.rise || 90) },
         uTint: { value: 0 }, uSeg: { value: [0, 1, 2, 3, 4, 5].map(() => new THREE.Color(0xc7c2bd)) },
         rSkin: { value: c.skinRough ?? 0.55 }, rCloth: { value: c.clothRough ?? 0.78 },
@@ -162,12 +167,12 @@
       m.onBeforeCompile = sh => {
         Object.assign(sh.uniforms, U);
         sh.vertexShader = sh.vertexShader
-          .replace("#include <common>", "#include <common>\nattribute vec4 fA; attribute vec4 fB; attribute vec3 sA; attribute vec3 sB; varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY; varying float vX; varying vec3 vP;")
-          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvA = fA; vB = fB; vSA = sA; vSB = sB; vY = position.y; vX = position.x; vP = position;");
+          .replace("#include <common>", "#include <common>\nattribute vec4 fA; attribute vec4 fB; attribute vec3 sA; attribute vec3 sB; attribute float aCav; varying float vCav; varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY; varying float vX; varying vec3 vP;")
+          .replace("#include <begin_vertex>", "#include <begin_vertex>\nvA = fA; vB = fB; vSA = sA; vSB = sB; vCav = aCav; vY = position.y; vX = position.x; vP = position;");
         sh.fragmentShader = sh.fragmentShader
           .replace("#include <common>", `#include <common>
-varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY; varying float vX; varying vec3 vP;
-uniform float uDef;
+varying vec4 vA; varying vec4 vB; varying vec3 vSA; varying vec3 vSB; varying float vY; varying float vX; varying vec3 vP; varying float vCav;
+uniform float uDef, uCav;
 float gs(float d, float w) { return exp(-d * d / (w * w)); }
 // muscle definition as a height field on the rest-pose body (abs, pecs, the V lines), used as a bump
 float defH(vec3 p) {
@@ -179,7 +184,37 @@ float defH(vec3 p) {
   h -= 0.55 * gs(p.y - (109.8 + 0.035 * ax * ax), 1.2) * smoothstep(0.5, 2.0, ax) * (1.0 - smoothstep(12.0, 15.0, ax));
   float t = clamp((p.y - 88.0) / 9.0, 0.0, 1.0);
   h -= 0.4 * gs(ax - mix(3.5, 8.5, t), 0.9) * smoothstep(87.0, 89.0, p.y) * (1.0 - smoothstep(96.5, 98.0, p.y));
-  return h * smoothstep(7.0, 11.0, p.z);
+  h *= smoothstep(7.0, 11.0, p.z);
+  // thighs (rest pose: hip 8.6,75.5 to knee 13.2,47): the quadriceps teardrop above the inner knee, the lines between the quads, the sartorius
+  float ux = ax - (8.6 + (75.5 - p.y) * 0.161), leg = smoothstep(3.0, 6.5, p.z) * smoothstep(44.0, 48.0, p.y) * (1.0 - smoothstep(76.0, 80.0, p.y));
+  float q = 0.0;
+  q += 0.55 * gs(ux + 3.2, 2.4) * gs(p.y - 53.5, 3.6);
+  q -= 0.42 * gs(ux - (-5.2 + (p.y - 51.0) * 0.42), 0.9) * smoothstep(51.0, 53.0, p.y) * (1.0 - smoothstep(60.0, 63.0, p.y));
+  q -= 0.32 * gs(ux - (2.7 + (p.y - 60.0) * 0.03), 1.0) * smoothstep(52.0, 55.0, p.y) * (1.0 - smoothstep(70.0, 74.0, p.y));
+  q -= 0.22 * gs(ux - mix(-4.6, 5.0, clamp((p.y - 52.0) / 26.0, 0.0, 1.0)), 1.1) * smoothstep(60.0, 63.0, p.y);
+  q += 0.3 * gs(ux - 4.8, 2.4) * gs(p.y - 60.0, 6.0);
+  q -= 0.3 * gs(p.y - 50.2, 1.1) * gs(ux, 3.5);
+  h += q * leg;
+  // upper arm (rest pose: shoulder 15.6,126.1 to elbow 31.4,109): where the deltoid ends, the biceps belly
+  vec2 ad = normalize(vec2(15.8, -17.1)), ar = vec2(ax - 15.6, p.y - 126.1);
+  float al = dot(ar, ad), ap = dot(ar, vec2(-ad.y, ad.x)), arm = smoothstep(0.5, 3.5, p.z) * smoothstep(-2.0, 1.0, al) * (1.0 - smoothstep(22.0, 24.0, al));
+  h += arm * (-0.4 * gs(al - 9.5 - 0.25 * ap, 1.1) + 0.35 * gs(al - 15.5, 4.0) * gs(ap, 2.6));
+  // back: the spine groove between the long back muscles, the shoulder blades, the V of the lats
+  float bk = 1.0 - smoothstep(-6.5, -3.5, p.z), b = 0.0;
+  b -= 0.45 * gs(p.x, 0.9) * smoothstep(90.0, 94.0, p.y) * (1.0 - smoothstep(132.0, 136.0, p.y));
+  b += 0.3 * gs(ax - 3.6, 1.8) * smoothstep(90.0, 94.0, p.y) * (1.0 - smoothstep(110.0, 114.0, p.y));
+  b -= 0.35 * gs(p.y - (114.5 + (ax - 6.0) * 0.55), 1.1) * smoothstep(5.0, 7.0, ax) * (1.0 - smoothstep(11.5, 13.5, ax));
+  b -= 0.3 * gs(ax - (7.5 + (p.y - 98.0) * 0.27), 1.2) * smoothstep(98.0, 102.0, p.y) * (1.0 - smoothstep(118.0, 122.0, p.y));
+  h += b * bk;
+  // back of the legs: the line between the hamstrings, the two heads of the calf and where they end
+  float lb = 1.0 - smoothstep(-0.5, 2.5, p.z), ul = ax - (13.2 + (47.0 - p.y) * 0.059);
+  h += lb * (-0.3 * gs(ux - 0.4, 1.0) * smoothstep(52.0, 56.0, p.y) * (1.0 - smoothstep(74.0, 77.0, p.y))
+    - 0.3 * gs(ul, 0.9) * smoothstep(33.0, 35.0, p.y) * (1.0 - smoothstep(42.0, 45.0, p.y))
+    + 0.35 * gs(abs(ul) - 2.4, 1.8) * gs(p.y - 38.5, 4.0)
+    - 0.35 * gs(p.y - (31.5 + abs(ul) * 0.6), 1.1) * (1.0 - smoothstep(3.5, 5.0, abs(ul))));
+  // the line between chest and shoulder
+  h -= 0.35 * gs(ax - (12.0 + (128.0 - p.y) * 0.18), 1.0) * smoothstep(114.0, 118.0, p.y) * (1.0 - smoothstep(127.0, 130.0, p.y)) * smoothstep(5.0, 8.0, p.z);
+  return h;
 }
 vec3 bumpN(vec3 surf_pos, vec3 surf_norm, vec2 dHdxy, float faceDir) {
   vec3 sx = normalize(dFdx(surf_pos)), sy = normalize(dFdy(surf_pos));
@@ -198,7 +233,11 @@ float top = edge(vA.w, 0.0);
 vec3 cloth = mix(cSuit, cTop, uTwo * top);
 if (uMid > 0.5) suit *= max(top, 1.0 - edge(vA.w + 6.0, 0.0));
 // shorts: only the band between mid-thigh and the waist
-if (uShorts > 0.5) { suit *= edge(vY - uCut.x - uBrief * abs(vX), 0.0) * (1.0 - edge(vY - uCut.y, 0.0)); panel *= suit; }
+if (uShorts > 0.5) { float band = edge(vY - uCut.x - uBrief * abs(vX), 0.0) * (1.0 - edge(vY - uCut.y, 0.0)); float axp = abs(vP.x), tr = smoothstep(0.35, 0.6, vSA.y);
+  float bra = edge(vP.y - 108.5, 0.0) * (1.0 - edge(vP.y - (vP.z > 0.0 ? 121.5 + 2.0 * smoothstep(3.0, 9.0, axp) : 121.0), 0.0)) * tr;
+  bra = max(bra, edge(axp - 5.8, 0.0) * (1.0 - edge(axp - 8.0, 0.0)) * edge(vP.y - 119.0, 0.0) * (1.0 - edge(vP.y - 136.0, 0.0)) * tr);
+  band *= smoothstep(0.6, 0.35, vSA.z + vSB.x);
+  suit = uShorts > 1.5 ? max(band, bra) : band; panel *= suit; }
 vec3 base = mix(cSkin, cloth, suit);
 base = mix(base, cPanel, panel * (1.0 - uTwo));
 shoe *= uShoe; base = mix(base, cShoe, shoe);
@@ -212,6 +251,9 @@ float hair = smoothstep(-0.7, 0.5, vB.z) * uHair;
 base = mix(base, cHair, hair);
 if (vB.w > -0.5 && uFace > 0.5) { base = uFace > 0.5 ? mix(cSclera, cIris, edge(vB.w, 0.0)) : cSkin; base *= 1.0 - 0.8 * edge(vB.w - 0.31, 0.0) * uFace; }
 float clothAmt = max(max(suit, shoe), hair * 0.6) * (1.0 - uTint * 0.5);
+// definition: grooves between muscles darker, the muscle bellies a touch lighter (less on cloth)
+float cv = clamp(vCav * 0.55, -1.0, 1.0) * uCav * (1.0 - 0.6 * max(suit, shoe)) * (1.0 - uTint * 0.6) * (1.0 - hair);
+base *= 1.0 + (cv < 0.0 ? 0.62 * cv : 0.18 * cv);
 vec4 diffuseColor = vec4( base, opacity );`)
           .replace("#include <normal_fragment_maps>", "#include <normal_fragment_maps>\nif (uDef > 0.0) { const float e = 0.15; vec2 gr = vec2(defH(vP + vec3(e, 0.0, 0.0)) - defH(vP - vec3(e, 0.0, 0.0)), defH(vP + vec3(0.0, e, 0.0)) - defH(vP - vec3(0.0, e, 0.0))) * (uDef / (2.0 * e)); vec3 px = dFdx(vP), py = dFdy(vP); vec2 dh = vec2(dot(gr, px.xy) / max(length(px), 1e-4), dot(gr, py.xy) / max(length(py), 1e-4)); normal = bumpN(-vViewPosition, normal, dh, faceDirection); }")
           .replace("#include <roughnessmap_fragment>", "#include <roughnessmap_fragment>\nroughnessFactor = mix(rSkin, rCloth, clothAmt);");
@@ -222,7 +264,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
 
     /* standing rest pose: arms by the sides, legs under the hips (the source mesh is in an A-pose) */
     const SIDE = { L: 1, R: -1 };
-    function restDirs(arms, legs = 0.045) {
+    function restDirs(arms, legs = root.PT_LEGS ?? 0.075) {
       const d = {};
       for (const s of "LR") {
         const sd = SIDE[s], a = (9 + arms) * DEG;
@@ -277,7 +319,12 @@ vec4 diffuseColor = vec4( base, opacity );`)
         const R = RIG[this.sex];
         this.HEAD = ORDER.map(b => V3(R.heads[b])); this.TAIL = ORDER.map(b => V3(R.tails[b]));
         this.BIND = ORDER.map((b, i) => this.TAIL[i].clone().sub(this.HEAD[i]).normalize());
-        this.mesh = new THREE.SkinnedMesh(g, mat);
+        // own geometry that shares the mesh data, plus its own definition shading (aCav)
+        this.geo = new THREE.BufferGeometry(); this.geo.setIndex(g.index);
+        for (const k in g.attributes) this.geo.setAttribute(k, g.attributes[k]);
+        this.geo.morphAttributes = g.morphAttributes; this.geo.morphTargetsRelative = true; this.geo.boundingSphere = g.boundingSphere;
+        this.geo.setAttribute("aCav", new THREE.BufferAttribute(new Float32Array(N), 1));
+        this.mesh = new THREE.SkinnedMesh(this.geo, mat);
         this.mesh.castShadow = true; this.mesh.receiveShadow = true; this.mesh.frustumCulled = false;
         this.mesh.morphTargetInfluences = new Array(names.length).fill(0);
         if (this.sex === "m" && MORPH.male != null) this.mesh.morphTargetInfluences[MORPH.male] = 1;
@@ -331,19 +378,44 @@ vec4 diffuseColor = vec4( base, opacity );`)
           this.bones[i].quaternion.copy(pw.clone().invert().multiply(wq));
         }
       }
+      // muscle definition: how far each point sits below or above a smoothed copy of the shaped body (grooves between muscles go dark)
+      cavity() {
+        const I = this.mesh.morphTargetInfluences, P0 = g.attributes.position.array, N0 = g.attributes.normal.array;
+        const Q = P0.slice(), Nm = N0.slice();
+        I.forEach((w, k) => { if (!w) return; const D = g.morphAttributes.position[k].array, DN = g.morphAttributes.normal[k].array; for (let j = 0; j < Q.length; j++) { Q[j] += w * D[j]; Nm[j] += w * DN[j]; } });
+        let A = Q.slice(), B = new Float32Array(Q.length); const { start, list } = NBR;
+        for (let it = 0; it < 10; it++) { for (let i = 0; i < N; i++) { const s0 = start[i], s1 = start[i + 1], c = s1 - s0; if (!c) { B[i * 3] = A[i * 3]; B[i * 3 + 1] = A[i * 3 + 1]; B[i * 3 + 2] = A[i * 3 + 2]; continue; }
+          let x = 0, y = 0, z = 0; for (let k = s0; k < s1; k++) { const j = list[k] * 3; x += A[j]; y += A[j + 1]; z += A[j + 2]; }
+          B[i * 3] = A[i * 3] * 0.3 + 0.7 * x / c; B[i * 3 + 1] = A[i * 3 + 1] * 0.3 + 0.7 * y / c; B[i * 3 + 2] = A[i * 3 + 2] * 0.3 + 0.7 * z / c; } [A, B] = [B, A]; }
+        const cav = this.geo.attributes.aCav.array;
+        for (let i = 0; i < N; i++) { const j = i * 3, nl = Math.hypot(Nm[j], Nm[j + 1], Nm[j + 2]) || 1;
+          cav[i] = ((Q[j] - A[j]) * Nm[j] + (Q[j + 1] - A[j + 1]) * Nm[j + 1] + (Q[j + 2] - A[j + 2]) * Nm[j + 2]) / nl; }
+        this.geo.attributes.aCav.needsUpdate = true;
+      }
       // fat: overall softness (-1..1.8); Pt: part sizes (1 = average)
       // fat: overall softness; Pt: part sizes (1 = average); Q: posture (see poseOf)
       update(fat, Pt, Q) {
         const I = this.mesh.morphTargetInfluences, M = MORPH, man = this.sex === "m";
         I.fill(0); if (man && M.male != null) I[M.male] = 1;
-        I[M.fatUp] = clamp(fat, 0, 1.7); I[M.fatDown] = clamp(-fat / (man ? 0.6 : 0.35), 0, 1); I[M.belly] = clamp((fat - (man ? 0.15 : 0.35)) * (man ? 1 : 0.8), 0, man ? 1.1 : 0.8);
+        // a heavier body carries more lean mass anyway (InBody's C-shape), so only lean mass above that shows as muscle
+        // MakeHuman's own muscle x weight grid for each sex: real fat distribution (his belly, her hips and thighs) and real muscle shapes
+        const sx = man ? "m" : "f", we = clamp(0.5 + fat * (fat < 0 ? 0.22 : 0.42), 0, 1.3), mu = clamp((man ? 0.775 : 0.55) + ((Pt.lean ?? 1) - 1 - 0.3 * Math.max(0, fat)) * 1.3, 0, 1);
+        const tri = x => [Math.max(0, (0.5 - x) * 2), Math.max(0, 1 - Math.abs(x - 0.5) * 2), Math.max(0, (x - 0.5) * 2)];
+        const wm = tri(mu), ww = tri(we);
+        "nax".split("").forEach((a, i) => "nax".split("").forEach((b, j) => { const k = M["g" + sx + "_" + a + b]; if (k != null) I[k] = wm[i] * ww[j]; }));
+        // his base mesh already carries 0.55 of "max muscle, average weight" (the athletic default)
+        if (man && M.gm_xa != null) I[M.gm_xa] -= 0.55;
+        // how much definition shows: more muscle and less fat
+        this.def = clamp((mu - 0.35) * 1.6, 0, 1) * clamp(1 - (we - 0.3) * 3.5, 0, 1) * (man ? 1 : 0.6);
+        if (M.defLegs != null) I[M.defLegs] = this.def * (man ? 1.1 : 1.3) * (root.PT_LD ?? 1);
+        I[M.belly] = clamp((fat - (man ? 0.9 : 1.1)) * 0.8, 0, 0.8);
         const cal = X.cal || {};
         for (const k of ["shoulders", "bust", "arms", "waist", "hips", "thighs", "calves"]) {
           const v = Pt[k] ?? 1, c = cal[k] || { up: 0.15, down: 0.15 };
           if (v > 1) I[M[k + "Up"]] = clamp((v - 1) / c.up, 0, 2); else if (v < 1) I[M[k + "Down"]] = clamp((1 - v) / c.down, 0, 2);
         }
         // extra weight goes where each sex usually carries it: his belly and waist, her hips and thighs
-        const ex = Math.max(0, fat - 0.5);
+        const ex = Math.max(0, fat - 1);
         const more = (k, ww) => { if (!I[M[k + "Down"]]) I[M[k + "Up"]] = Math.min(2.2, I[M[k + "Up"]] + ww); };
         if (man) { more("waist", ex * 0.9); more("arms", ex * 0.25); more("thighs", ex * 0.2); I[M.belly] = Math.min(1.4, I[M.belly] + ex * 0.5); }
         else { more("waist", ex * 0.7); more("hips", ex * 0.6); more("thighs", ex * 0.4); more("arms", ex * 0.35); more("bust", ex * 0.35); more("calves", ex * 0.25); I[M.belly] = Math.min(1.1, I[M.belly] + ex * 0.3); }
@@ -351,8 +423,8 @@ vec4 diffuseColor = vec4( base, opacity );`)
         if (man && M.mHipFix != null) I[M.mHipFix] = 1;
         if (man) I[M.bustUp] = I[M.bustDown] = 0;
         // more lean mass than standard adds muscle, a lean body shows more definition (his base mesh is already athletic)
-        if (man && M.mMuscle != null) { const mu = clamp(Pt.muscle ?? 0.85, 0, 1.15), cut = clamp(Pt.cut ?? 0.45, 0, 1); I[M.mMuscle] = Math.max(0, mu - 0.85) * 1.2; I[M.mLean] = Math.max(0, cut - 0.45) * 0.6; }
         const armOut = clamp(fat, 0, 1.3) * 5 + Math.max(0, (Pt.hips ?? 1) - 1) * 18 + Math.max(0, (Pt.arms ?? 1) - 1) * 12 + Math.max(0, (Pt.waist ?? 1) - 1) * 10 + 0;
+        this.cavity();
         const Rt = postureTurns(Q || {});
         this.pose(Rt, restDirs(armOut));
         this.bones[0].position.copy(this.HEAD[0]).add(new THREE.Vector3(0, 0, 3.2 * ((Q && Q.sb) || 0) - 0.8 * ((Q && Q.fb) || 0)));
@@ -393,10 +465,11 @@ vec4 diffuseColor = vec4( base, opacity );`)
   }
   // the assessment-studio look: skin tones and outfits
   const TONES = ["#F1CDB0", "#DDA987", "#B97A57", "#8A5636", "#5E3A24"];
-  const OUTFITS = [["jumpsuit", "Jumpsuit"], ["mannequin", "Mannequin"], ["white", "White set"]];
+  const OUTFITS = [["shorts", "Gym"], ["jumpsuit", "Jumpsuit"], ["mannequin", "Mannequin"], ["white", "White set"]];
   function lookOf(k, tone) {
     const base = { skin: tone, shoe: "#F4F4F6", hair: "#3A241B", lip: "#B5655F", brow: "#3A241B", iris: "#4A3324", sclera: "#F2EEEA" };
     if (k === "mannequin") return { ...base, skin: "#AEB0B8", suit: "#AEB0B8", panel: "#AEB0B8", top: "#AEB0B8", shoe: "#AEB0B8", face: false, noHair: true, skinRough: 0.42, clothRough: 0.42 };
+    if (k === "shorts") return { ...base, suit: "#23262F", panel: "#23262F", top: "#23262F", shorts: true, cut: 77, rise: 93, brief: 0.3 };
     if (k === "white") return { ...base, suit: "#EEEEF2", panel: "#EEEEF2", top: "#F6F6F8", top2: true, midriff: true, hair: "#1E1412", brow: "#1E1412" };
     return { ...base, suit: "#BABCC3", panel: "#8C8E98", top: "#BABCC3" };
   }
@@ -421,7 +494,7 @@ vec4 diffuseColor = vec4( base, opacity );`)
     return q;
   }
   // shape bars: -50 (thinner) .. +50 (thicker), overall and per region
-  const SHAPE = [["overall", "Overall weight"], ["shoulders", "Shoulders"], ["bust", "Chest", "f"], ["arms", "Arms"], ["waist", "Waist & belly"], ["hips", "Hips"], ["thighs", "Thighs"], ["calves", "Calves"]];
+  const SHAPE = [["overall", "Overall weight"], ["muscle", "Muscle"], ["shoulders", "Shoulders"], ["bust", "Chest", "f"], ["arms", "Arms"], ["waist", "Waist & belly"], ["hips", "Hips"], ["thighs", "Thighs"], ["calves", "Calves"]];
 
   const CSS = `
   .pta{--st:${STAGE};--st-ink:#16162A;--st-muted:#62628A;--st-surf:#fff;--st-surf2:#ECECF7;--st-line:#DCDCEC;--st-grid:#E4E4F2;--st-grid2:#C6C6E2;--st-mark:#5454EA;--st-coral:#EB5454;--st-warn:#D63E3E;
@@ -480,8 +553,10 @@ vec4 diffuseColor = vec4( base, opacity );`)
     // studio: light stage, front light that follows the camera, soft floor shadow, a cm grid board behind the body
     const scene = new THREE.Scene(); scene.background = new THREE.Color(STAGE);
     const cam = new THREE.OrthographicCamera(-1, 1, 1, -1, 1, 3000); scene.add(cam);
-    scene.add(new THREE.HemisphereLight("#ffffff", "#b4b4d6", 1.9));
-    const key = new THREE.DirectionalLight("#ffffff", 1.9); key.position.set(160, 240, 420); cam.add(key); key.target.position.set(0, 0, -600); cam.add(key.target);
+    // a softer fill and a higher key, so the light falls across the muscles and shows their shape
+    const LT = root.PT_LIGHT || { hemi: 1.15, key: 2.5, kx: 150, ky: 430, kz: 330 };
+    scene.add(new THREE.HemisphereLight("#ffffff", "#b4b4d6", LT.hemi));
+    const key = new THREE.DirectionalLight("#ffffff", LT.key); key.position.set(LT.kx, LT.ky, LT.kz); cam.add(key); key.target.position.set(0, 0, -600); cam.add(key.target);
     const sun = new THREE.DirectionalLight("#ffffff", 0.9); sun.position.set(60, 320, 120); sun.castShadow = true;
     sun.shadow.mapSize.set(2048, 2048); Object.assign(sun.shadow.camera, { left: -150, right: 150, top: 150, bottom: -150, near: 10, far: 700 }); sun.shadow.bias = -0.0004; sun.shadow.normalBias = 0.5; scene.add(sun);
     const rim = new THREE.DirectionalLight("#9a9aff", 0.9); rim.position.set(-200, 180, -400); cam.add(rim); rim.target.position.set(0, 0, -600); cam.add(rim.target);
@@ -545,9 +620,10 @@ vec4 diffuseColor = vec4( base, opacity );`)
     function paint() {
       const U = mat.userData.U, c = lookOf(o.outfit, TONES[o.tone] || TONES[1]);
       for (const k of ["skin", "suit", "panel", "top", "shoe", "hair", "lip", "brow", "iris", "sclera"]) U["c" + k[0].toUpperCase() + k.slice(1)].value.set(c[k]);
-      U.uMid.value = c.midriff ? 1 : 0; U.uTwo.value = c.top2 ? 1 : 0; U.uHair.value = c.noHair ? 0 : 1; U.uFace.value = c.face === false ? 0 : 1;
+      U.uMid.value = c.midriff ? 1 : 0; U.uShorts.value = c.shorts ? (sexOf() === "f" ? 2 : 1) : 0; U.uCut.value.set(c.cut || 57, c.rise || 90); U.uBrief.value = c.brief || 0; U.uTwo.value = c.top2 ? 1 : 0; U.uHair.value = c.noHair ? 0 : 1; U.uFace.value = c.face === false ? 0 : 1;
       U.rSkin.value = c.skinRough ?? 0.55; U.rCloth.value = c.clothRough ?? 0.78;
       U.uTint.value = o.mode === "clay" ? 0 : 0.86;
+      U.uDef.value = figure ? (root.PT_DEF ?? 1) * (figure.def || 0) : 0;
       if (figure) { figure.hair.forEach(m => m.visible = !c.noHair); figure.hairMat.color.set(c.hair); }
       GROUP_SEG.forEach((s, i) => { const cc = s ? segColor(F, s, o.mode) : [0.8, 0.77, 0.74]; U.uSeg.value[i].setRGB(cc[0], cc[1], cc[2], THREE.SRGBColorSpace); });
     }
@@ -559,7 +635,8 @@ vec4 diffuseColor = vec4( base, opacity );`)
         figure = new LIB.Body(sex, mat); scene.add(figure.group);
       }
       const sh = o.shape || {}, Pt = { ...parts(F), ...(o.parts || {}) };
-      for (const [k] of SHAPE) if (k !== "overall" && n(sh[k])) Pt[k] = clamp(Pt[k] * (1 + n(sh[k]) * 0.006), 0.7, 1.6);
+      for (const [k] of SHAPE) if (k !== "overall" && k !== "muscle" && n(sh[k])) Pt[k] = clamp(Pt[k] * (1 + n(sh[k]) * 0.006), 0.7, 1.6);
+      if (n(sh.muscle)) Pt.lean = clamp(Pt.lean + n(sh.muscle) * 0.009, 0.5, 1.7);
       figure.update(clamp(F.fat + (n(sh.overall) || 0) / 45, -1, 1.8), Pt, poseOf(o.posture));
       H = F.h * 100;
       figure.group.scale.setScalar(H / figure.height); figure.group.updateMatrixWorld(true);
